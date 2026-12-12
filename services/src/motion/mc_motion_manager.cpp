@@ -2495,9 +2495,9 @@ void MotionManager::HandleDoActionResponse(uint8_t taskId, ActionType actionType
                     taskId);
                 startCenterMonitor = true;
             } else {
-            HILOGI("Restore tracking after DoAction. activeDoActionTaskId_ %{public}d",
-                activeDoActionTaskId_);
-            needSendTrackingData_ = true;
+                HILOGI("Restore tracking after DoAction. activeDoActionTaskId_ %{public}d",
+                    activeDoActionTaskId_);
+                needSendTrackingData_ = true;
             }
         }
     }
