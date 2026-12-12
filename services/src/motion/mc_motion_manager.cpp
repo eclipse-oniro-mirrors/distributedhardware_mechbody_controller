@@ -2096,11 +2096,8 @@ std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const st
         }
         // 移动阶段
         if (hasDistance) {
-            int16_t speed = 0;
             auto speedIt = DISTANCE_SPEED_MAP.find(moveParams->speedGear);
-            if (speedIt != DISTANCE_SPEED_MAP.end()) {
-                speed = speedIt->second;
-            }
+            int16_t speed = (speedIt != DISTANCE_SPEED_MAP.end()) ? speedIt->second : 0;
             uint64_t distanceTimeMs = DistanceToMs(moveParams->distance, speed);
             uint16_t distanceTime = SafeMsToUint16(distanceTimeMs);
             int16_t forwardSpeed = GetFinalSpeed(std::signbit(moveParams->distance), speed);
@@ -2108,11 +2105,8 @@ std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const st
         }
     } else if (hasDistance != 0) {
         // 同时移动和转弯
-        int16_t speed = 0;
         auto speedIt = DISTANCE_SPEED_MAP.find(moveParams->speedGear);
-        if (speedIt != DISTANCE_SPEED_MAP.end()) {
-            speed = speedIt->second;
-        }
+        int16_t speed = (speedIt != DISTANCE_SPEED_MAP.end()) ? speedIt->second : 0;
         uint64_t moveTimeMs = DistanceToMs(moveParams->distance, speed);
         uint16_t moveTime = SafeMsToUint16(moveTimeMs);
         int16_t forwardSpeed = GetFinalSpeed(std::signbit(moveParams->distance), speed);
