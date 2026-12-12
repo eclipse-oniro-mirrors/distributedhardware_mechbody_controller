@@ -16,6 +16,7 @@
 #include "mc_motion_manager.h"
 
 #include <algorithm>
+#include <cinttypes>
 #include <cstdint>
 #include <stdexcept>
 #include <iostream>

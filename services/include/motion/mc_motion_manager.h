@@ -237,6 +237,7 @@ private:
     void NotifyRotationLimitChange(const RotationAxesStatus& limitInfo);
     RotationAxesStatus ParseLimitStatus(uint8_t limitStatus);
     void CreateDoActionTimeoutCallback(uint8_t taskId, bool needRestoreTracking);
+    void StartTrackingRestoreMonitor(uint8_t taskId);
     ExecResult ExtractMotionControlResult(std::shared_ptr<CommandBase> command);
     ExecResult ExtractRotationTraceResult(std::shared_ptr<CommandBase> command);
     ExecResult ExtractRotationBySpeedResult(std::shared_ptr<CommandBase> command);
