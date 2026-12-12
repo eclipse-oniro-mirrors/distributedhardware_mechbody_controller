@@ -1848,7 +1848,7 @@ void MotionManager::PostRotateTimeoutTask(uint8_t taskId, int32_t durationMs)
     };
 
     std::string taskName = EVENT_THREAD_NAME + std::to_string(taskId);
-    int64_t timeoutDelayMs = static_cast<int64_t>(rotateParam->duration) + RESPONSE_TIMEOUT;
+    int64_t timeoutDelayMs = static_cast<int64_t>(durationMs) + RESPONSE_TIMEOUT;
     if (eventHandler_ != nullptr && timeoutDelayMs > 0) {
         eventHandler_->PostTask(timeoutFunc, taskName, timeoutDelayMs);
     }
