@@ -188,6 +188,7 @@ private:
     RotationAxesStatus GetEnabledStatusFromMechMode(MechMode mode);
     void HandlePhoneOff(bool isPhoneOn);
     void HandlePhoneOn(bool isPhoneOn);
+    void EnableTrackingOnWheelBaseFirstConnect();
     void ProcessPhoneOffForegroundCheck();
     void ProcessPhoneOnForegroundCheck();
     void HandelRotateParam(std::shared_ptr<RotateParam> &rotateParam, bool &willLimitChange);
@@ -195,6 +196,10 @@ private:
     void CheckRollDegree(std::shared_ptr<RotateParam> &rotateParam, const RotateDegreeLimit &limit, float rollResult);
     void CheckPitchDegree(std::shared_ptr<RotateParam> &rotateParam, const RotateDegreeLimit &limit, float pitchResult);
     void HandelRotateSpeedParam(std::shared_ptr<RotateBySpeedParam> &rotateBySpeedParam, bool &willLimitChange);
+    void CalcPredictedSpeedResults(const EulerAngles &currentPosition,
+        const std::shared_ptr<RotateBySpeedParam> &rotateBySpeedParam, float &yawResult, float &rollResult,
+        float &pitchResult);
+    void NotifyLimitChangeIfNeeded(bool limitChanged);
     void CheckPitchSpeed(const std::shared_ptr<RotateBySpeedParam> &rotateBySpeedParam, const RotateDegreeLimit &limit,
         float pitchResult);
     void CheckRollSpeed(const std::shared_ptr<RotateBySpeedParam> &rotateBySpeedParam, const RotateDegreeLimit &limit,
@@ -205,6 +210,7 @@ private:
     void TrackingChecker();
     void ProcessTrackingStatus();
     int32_t GetProtocolVer();
+    int32_t InitDeviceProtocolInfo();
     void SetProtocolVer();
     void GetMechRealName();
     void GetMechLimitInfo();
@@ -227,6 +233,7 @@ private:
     int32_t RotateBySpeedV2(std::shared_ptr<RotateBySpeedParam> rotateSpeedParam,
         uint32_t tokenId, std::string napiCmdId);
     std::shared_ptr<CommandBase> ExecuteRotateCommand(const RotateParam &param, uint8_t taskId);
+    void PostRotateTimeoutTask(uint8_t taskId, int32_t durationMs);
     std::shared_ptr<CommonSetMechRotationBySpeedCmd> CreateAndSendRotateBySpeedCommand(
         std::shared_ptr<RotateBySpeedParam> rotateSpeedParam, uint8_t responseTaskId);
     std::shared_ptr<CommandBase> CreateDoActionCommand(ActionType actionType);
@@ -258,6 +265,7 @@ private:
     std::shared_ptr<DeviceStatus> deviceStatus_;
     std::mutex deviceStatusMutex_;
     RotationAxesStatus status_{};
+    std::mutex statusMutex_;
     std::shared_ptr<TransportSendAdapter> sendAdapter_;
 
     std::vector<uint16_t> notifyListenerType_;
@@ -299,6 +307,7 @@ private:
     DeviceBaseInfo deviceBaseInfo_;
     DeviceCapabilityInfo deviceCapabilityInfo_;
     WheelCapabilityInfo wheelCapabilityInfo_;
+    std::mutex wheelCapabilityInfoMutex_;
     uint16_t taskId_ = 1;
     std::atomic<bool> SetMechCameraInfo_ = false;
     std::atomic<bool> setMechScreenInfo_ = false;
