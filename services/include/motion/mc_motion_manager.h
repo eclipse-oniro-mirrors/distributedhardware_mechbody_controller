@@ -234,6 +234,7 @@ private:
         ActionType actionType, std::shared_ptr<CommandBase> command, bool needRestoreTracking);
     void HandleDoActionResponse(uint8_t taskId, ActionType actionType,
         std::shared_ptr<CommandBase> command);
+    bool StartRestoreTrackingIfNeeded(uint8_t taskId, ActionType actionType, bool needRestoreTracking);
     void NotifyRotationLimitChange(const RotationAxesStatus& limitInfo);
     RotationAxesStatus ParseLimitStatus(uint8_t limitStatus);
     void CreateDoActionTimeoutCallback(uint8_t taskId, bool needRestoreTracking);

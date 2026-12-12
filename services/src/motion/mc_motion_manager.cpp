@@ -2484,29 +2484,29 @@ void MotionManager::HandleDoActionResponse(uint8_t taskId, ActionType actionType
     auto cbInfo = it->second;
     seqCallbacks_.erase(it);
     lock.unlock();
-    bool startCenterMonitor = false;
-    {
-        std::unique_lock<std::mutex> lock(activeTaskIdMutex_);
-        if (taskId == activeDoActionTaskId_ && cbInfo.needRestoreTracking) {
-            // 先将头部物理性地移回中心位置，否则0x222跟踪框架会中断正在进行的GO_CENTER动作
-            if (actionType == ActionType::HEAD_TURN_TO_BASE &&
-                deviceBaseInfo_.devType == static_cast<uint8_t>(MechType::WHEEL_BASE)) {
-                HILOGI("Wheel GO_CENTER acked, wait head back to center before restore tracking. taskId=%{public}d",
-                    taskId);
-                startCenterMonitor = true;
-            } else {
-                HILOGI("Restore tracking after DoAction. activeDoActionTaskId_ %{public}d",
-                    activeDoActionTaskId_);
-                needSendTrackingData_ = true;
-            }
-        }
-    }
-    if (startCenterMonitor) {
+    if (StartRestoreTrackingIfNeeded(taskId, actionType, cbInfo.needRestoreTracking)) {
         StartTrackingRestoreMonitor(taskId);
     }
-
     MechBodyControllerService::GetInstance().NotifyOperationResult(
         cbInfo.tokenId, cbInfo.napiCmdId, result);
+}
+
+bool MotionManager::StartRestoreTrackingIfNeeded(uint8_t taskId, ActionType actionType, bool needRestoreTracking)
+{
+    std::unique_lock<std::mutex> lock(activeTaskIdMutex_);
+    if (taskId != activeDoActionTaskId_ || !needRestoreTracking) {
+        return false;
+    }
+    // 先将头部物理性地移回中心位置，否则0x222跟踪框架会中断正在进行的GO_CENTER动作
+    if (actionType == ActionType::HEAD_TURN_TO_BASE &&
+        deviceBaseInfo_.devType == static_cast<uint8_t>(MechType::WHEEL_BASE)) {
+        HILOGI("Wheel GO_CENTER acked, wait head back to center before restore tracking. taskId=%{public}d",
+            taskId);
+        return true;
+    }
+    HILOGI("Restore tracking after DoAction. activeDoActionTaskId_ %{public}d", activeDoActionTaskId_);
+    needSendTrackingData_ = true;
+    return false;
 }
 
 void MotionManager::StartTrackingRestoreMonitor(uint8_t taskId)
