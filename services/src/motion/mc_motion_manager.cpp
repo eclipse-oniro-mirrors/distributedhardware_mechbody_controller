@@ -59,6 +59,9 @@ constexpr float NO_LIMIT_MAX = 3.1415927f;
 constexpr float NO_LIMIT_MIN = -3.1415926f;
 constexpr int TASK_COMPLETED = 2;
 constexpr int32_t RESPONSE_TIMEOUT = 300000;
+constexpr float CENTER_ANGLE_TOLERANCE = 0.05f;
+constexpr int32_t CENTER_MONITOR_INTERVAL = 200;
+constexpr int32_t CENTER_MAX_WAIT_INTERVAL = 15000;
 constexpr float YAW_OFFSET = 0.2f;
 constexpr int32_t CMD_SEND_INTERVAL = 100;
 constexpr int32_t TRACKING_CHECKER_INTERVAL = 100;
@@ -2481,17 +2484,91 @@ void MotionManager::HandleDoActionResponse(uint8_t taskId, ActionType actionType
     auto cbInfo = it->second;
     seqCallbacks_.erase(it);
     lock.unlock();
+    bool startCenterMonitor = false;
     {
         std::unique_lock<std::mutex> lock(activeTaskIdMutex_);
         if (taskId == activeDoActionTaskId_ && cbInfo.needRestoreTracking) {
+            // 先将头部物理性地移回中心位置，否则0x222跟踪框架会中断正在进行的GO_CENTER动作
+            if (actionType == ActionType::HEAD_TURN_TO_BASE &&
+                deviceBaseInfo_.devType == static_cast<uint8_t>(MechType::WHEEL_BASE)) {
+                HILOGI("Wheel GO_CENTER acked, wait head back to center before restore tracking. taskId=%{public}d",
+                    taskId);
+                startCenterMonitor = true;
+            } else {
             HILOGI("Restore tracking after DoAction. activeDoActionTaskId_ %{public}d",
                 activeDoActionTaskId_);
             needSendTrackingData_ = true;
+            }
         }
+    }
+    if (startCenterMonitor) {
+        StartTrackingRestoreMonitor(taskId);
     }
 
     MechBodyControllerService::GetInstance().NotifyOperationResult(
         cbInfo.tokenId, cbInfo.napiCmdId, result);
+}
+
+void MotionManager::StartTrackingRestoreMonitor(uint8_t taskId)
+{
+    {
+        std::unique_lock<std::mutex> lock(activeTaskIdMutex_);
+        wheelCenterRestoreActive_ = true;
+        wheelCenterRestoreTaskId_ = taskId;
+    }
+    int64_t deadline = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count()) + CENTER_MAX_WAIT_INTERVAL;
+    HILOGI("StartTrackingRestoreMonitor taskId=%{public}d, deadline=%{public}" PRId64, taskId, deadline);
+    if (!eventHandler_) {
+        HILOGE("eventHandler_ is null, restore tracking directly, taskId=%{public}d", taskId);
+        needSendTrackingData_ = true;
+        std::unique_lock<std::mutex> lock(activeTaskIdMutex_);
+        wheelCenterRestoreActive_ = false;
+        return;
+    }
+    CheckTrackingRestoreCondition(taskId, deadline);
+}
+
+void MotionManager::CheckTrackingRestoreCondition(uint8_t taskId, int64_t deadline)
+{
+    // Called on eventHandler_ thread; guard with weak_ptr in posted task.
+    EulerAngles cur;
+    {
+        std::unique_lock<std::mutex> lock(deviceStatusMutex_);
+        cur = deviceStatus_->eulerAngles;
+    }
+    int64_t now = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    bool centered = std::abs(cur.yaw) <= CENTER_ANGLE_TOLERANCE &&
+        std::abs(cur.pitch) <= CENTER_ANGLE_TOLERANCE;
+    bool expired = now >= deadline;
+    if (!centered && !expired) {
+        if (!eventHandler_) {
+            HILOGE("eventHandler_ is null, stop center restore monitor, taskId=%{public}d", taskId);
+            return;
+        }
+        auto monitorTask = [weakThis = std::weak_ptr<MotionManager>(shared_from_this()),
+            taskId, deadline]() {
+            auto sharedThis = weakThis.lock();
+            if (!sharedThis) {
+                return;
+            }
+            sharedThis->CheckTrackingRestoreCondition(taskId, deadline);
+        };
+        std::string taskName = EVENT_THREAD_NAME + "_CenterRestore" + std::to_string(taskId);
+        eventHandler_->PostTask(monitorTask, taskName, CENTER_MONITOR_INTERVAL);
+        return;
+    }
+    {
+        std::unique_lock<std::mutex> lock(activeTaskIdMutex_);
+        if (!wheelCenterRestoreActive_ || wheelCenterRestoreTaskId_ != taskId) {
+            return; // superseded by a newer DoAction
+        }
+        wheelCenterRestoreActive_ = false;
+    }
+    needSendTrackingData_ = true;
+    HILOGI("Head back to center (%{public}d), restore tracking, taskId=%{public}d",
+        static_cast<int>(centered), taskId);
 }
 
 ExecResult MotionManager::ExtractMotionControlResult(std::shared_ptr<CommandBase> command)
