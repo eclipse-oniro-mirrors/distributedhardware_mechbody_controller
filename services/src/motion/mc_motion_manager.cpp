@@ -2096,7 +2096,6 @@ std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const st
         }
         // 移动阶段
         if (hasDistance) {
-            // Use find instead of operator[]: invalid gear from IPC must not insert a default entry.
             int16_t speed = 0;
             auto speedIt = DISTANCE_SPEED_MAP.find(moveParams->speedGear);
             if (speedIt != DISTANCE_SPEED_MAP.end()) {
@@ -2109,7 +2108,6 @@ std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const st
         }
     } else if (hasDistance != 0) {
         // 同时移动和转弯
-        // Use find instead of operator[]: invalid gear from IPC must not insert a default entry.
         int16_t speed = 0;
         auto speedIt = DISTANCE_SPEED_MAP.find(moveParams->speedGear);
         if (speedIt != DISTANCE_SPEED_MAP.end()) {
