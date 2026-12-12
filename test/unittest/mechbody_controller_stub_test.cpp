@@ -19,7 +19,6 @@
 #include "mechbody_controller_stub_test.h"
 #include "mechbody_controller_stub.h"
 #include "mc_motion_manager.h"
-#include "bluetooth_errorcode.h"
 #include "mechbody_controller_log.h"
 #include "test_log.h"
 #include "tokenid_kit.h"

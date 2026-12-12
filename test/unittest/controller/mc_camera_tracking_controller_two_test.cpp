@@ -14,7 +14,6 @@
  */
 
 #include "mc_camera_tracking_controller_two_test.h"
-#include "bluetooth_errorcode.h"
 #include "c_header/ohos_bt_gatt.h"
 #include "../mechbody_controller_log.h"
 #include "../test_log.h"

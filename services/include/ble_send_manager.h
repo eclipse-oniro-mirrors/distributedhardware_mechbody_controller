@@ -36,7 +36,6 @@
 #include "bluetooth_hid_host.h"
 #include "bluetooth_def.h"
 #include "bluetooth_host.h"
-#include "bluetooth_errorcode.h"
 #include "system_ability_status_change_stub.h"
 #include "mechbody_controller_log.h"
 #include "mechbody_controller_types.h"
