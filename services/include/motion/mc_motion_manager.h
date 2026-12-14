@@ -234,9 +234,12 @@ private:
         ActionType actionType, std::shared_ptr<CommandBase> command, bool needRestoreTracking);
     void HandleDoActionResponse(uint8_t taskId, ActionType actionType,
         std::shared_ptr<CommandBase> command);
+    bool StartRestoreTrackingIfNeeded(uint8_t taskId, ActionType actionType, bool needRestoreTracking);
     void NotifyRotationLimitChange(const RotationAxesStatus& limitInfo);
     RotationAxesStatus ParseLimitStatus(uint8_t limitStatus);
     void CreateDoActionTimeoutCallback(uint8_t taskId, bool needRestoreTracking);
+    void StartTrackingRestoreMonitor(uint8_t taskId);
+    void CheckTrackingRestoreCondition(uint8_t taskId, int64_t deadline);
     ExecResult ExtractMotionControlResult(std::shared_ptr<CommandBase> command);
     ExecResult ExtractRotationTraceResult(std::shared_ptr<CommandBase> command);
     ExecResult ExtractRotationBySpeedResult(std::shared_ptr<CommandBase> command);
@@ -288,6 +291,10 @@ private:
     // DoAction task tracking state
     uint8_t activeDoActionTaskId_ = 0;
     std::mutex activeTaskIdMutex_;
+
+    // wheel head-center restore monitor state
+    bool wheelCenterRestoreActive_ = false;
+    uint8_t wheelCenterRestoreTaskId_ = 0;
 
     std::condition_variable deviceRealNameVisitCon_;
     std::mutex deviceRealNameVisitMutex_;
