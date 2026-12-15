@@ -2090,6 +2090,25 @@ int32_t MotionManager::CheckWheelSpeedLimit(const std::vector<RotateParam> &rota
     return ERR_OK;
 }
 
+bool MotionManager::GetSpeedByGear(SpeedGear gear, int16_t &speed)
+{
+    auto speedIt = DISTANCE_SPEED_MAP.find(gear);
+    if (speedIt == DISTANCE_SPEED_MAP.end()) {
+        HILOGE("Invalid speedGear: %{public}d", static_cast<int32_t>(gear));
+        return false;
+    }
+    speed = speedIt->second;
+    return true;
+}
+
+void MotionManager::AppendTurnOnlyParam(std::vector<RotateParam> &result, float angle)
+{
+    uint64_t moveTimeMs = static_cast<uint64_t>(std::abs(angle) * 1000 / ANGLE_SPEED_DEFAULT);
+    uint16_t moveTime = SafeMsToUint16(moveTimeMs);
+    int16_t turnSpeed = GetFinalSpeed(std::signbit(angle), ANGLE_SPEED_DEFAULT);
+    result.emplace_back(moveTime, 0, turnSpeed);
+}
+
 std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const std::shared_ptr<MoveParams> &moveParams)
 {
     std::vector<RotateParam> result;
@@ -2103,19 +2122,14 @@ std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const st
     if (moveParams->mode == MarchingMode::TURN_THEN_MOVE) {
         // 转弯阶段
         if (hasAngle) {
-            uint64_t angleTimeMs = static_cast<uint64_t>(std::abs(moveParams->angle) * 1000 / ANGLE_SPEED_DEFAULT);
-            uint16_t angleTime = SafeMsToUint16(angleTimeMs);
-            int16_t turnSpeed = GetFinalSpeed(std::signbit(moveParams->angle), ANGLE_SPEED_DEFAULT);
-            result.emplace_back(angleTime, 0, turnSpeed);
+            AppendTurnOnlyParam(result, moveParams->angle);
         }
         // 移动阶段
         if (hasDistance) {
-            auto speedIt = DISTANCE_SPEED_MAP.find(moveParams->speedGear);
-            if (speedIt == DISTANCE_SPEED_MAP.end()) {
-                HILOGE("Invalid speedGear: %{public}d", static_cast<int32_t>(moveParams->speedGear));
+            int16_t speed = 0;
+            if (!GetSpeedByGear(moveParams->speedGear, speed)) {
                 return result;
             }
-            int16_t speed = speedIt->second;
             uint64_t distanceTimeMs = DistanceToMs(moveParams->distance, speed);
             uint16_t distanceTime = SafeMsToUint16(distanceTimeMs);
             int16_t forwardSpeed = GetFinalSpeed(std::signbit(moveParams->distance), speed);
@@ -2123,12 +2137,10 @@ std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const st
         }
     } else if (hasDistance != 0) {
         // 同时移动和转弯
-        auto speedIt = DISTANCE_SPEED_MAP.find(moveParams->speedGear);
-        if (speedIt == DISTANCE_SPEED_MAP.end()) {
-            HILOGE("Invalid speedGear: %{public}d", static_cast<int32_t>(moveParams->speedGear));
+        int16_t speed = 0;
+        if (!GetSpeedByGear(moveParams->speedGear, speed)) {
             return result;
         }
-        int16_t speed = speedIt->second;
         uint64_t moveTimeMs = DistanceToMs(moveParams->distance, speed);
         uint16_t moveTime = SafeMsToUint16(moveTimeMs);
         int16_t forwardSpeed = GetFinalSpeed(std::signbit(moveParams->distance), speed);
@@ -2145,10 +2157,7 @@ std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const st
         result.emplace_back(moveTime, forwardSpeed, turningSpeed);
     } else {
         // 仅转弯
-        uint64_t moveTimeMs = static_cast<uint64_t>(std::abs(moveParams->angle) * 1000 / ANGLE_SPEED_DEFAULT);
-        uint16_t moveTime = SafeMsToUint16(moveTimeMs);
-        int16_t turnSpeed = GetFinalSpeed(std::signbit(moveParams->angle), ANGLE_SPEED_DEFAULT);
-        result.emplace_back(moveTime, 0, turnSpeed);
+        AppendTurnOnlyParam(result, moveParams->angle);
     }
     return result;
 }

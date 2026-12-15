@@ -136,6 +136,8 @@ public:
     int32_t DoAction(uint32_t tokenId, std::string &napiCmdId, ActionType actionType);
     std::vector<RotateParam> ConvertMoveParamsToRotateParams(
         const std::shared_ptr<MoveParams>& moveParams);
+    bool GetSpeedByGear(SpeedGear gear, int16_t &speed);
+    void AppendTurnOnlyParam(std::vector<RotateParam> &result, float angle);
     std::vector<RotateParam> ConvertSpeedParamsToRotateParams(
         const std::shared_ptr<SpeedParams> &speedParams, int32_t duration);
     int32_t SendRotateCommand(uint32_t tokenId, std::string& napiCmdId,
