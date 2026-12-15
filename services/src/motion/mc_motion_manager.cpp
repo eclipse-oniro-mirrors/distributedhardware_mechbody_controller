@@ -16,6 +16,7 @@
 #include "mc_motion_manager.h"
 
 #include <algorithm>
+#include <cinttypes>
 #include <cstdint>
 #include <stdexcept>
 #include <iostream>
@@ -59,6 +60,9 @@ constexpr float NO_LIMIT_MIN = -3.1415926f;
 constexpr int TASK_COMPLETED = 2;
 constexpr int32_t RESPONSE_TIMEOUT = 300000;
 constexpr int32_t EVENT_HANDLER_INIT_TIMEOUT_SECONDS = 3;
+constexpr float CENTER_ANGLE_TOLERANCE = 0.05f;
+constexpr int32_t CENTER_MONITOR_INTERVAL = 200;
+constexpr int32_t CENTER_MAX_WAIT_INTERVAL = 15000;
 constexpr float YAW_OFFSET = 0.2f;
 constexpr int32_t CMD_SEND_INTERVAL = 100;
 constexpr int32_t TRACKING_CHECKER_INTERVAL = 100;
@@ -1196,6 +1200,7 @@ int32_t MotionManager::Init()
         });
     if (!eventHandlerReady) {
         HILOGE("eventHandler_ init timeout, StartEvent may have failed.");
+        return MECH_CONNECT_FAILED;
     }
 
     startTrackingChecker_ = true;
@@ -1476,10 +1481,15 @@ void MotionManager::GetWheelCapabilityInfo()
     std::shared_ptr<WheelGetMechCapabilityInfoCmd> wheelCapabilityInfoCmd =
         factory.CreateWheelGetMechCapabilityInfoCmd();
     CHECK_POINTER_RETURN(wheelCapabilityInfoCmd, "wheelCapabilityInfoCmd is empty.");
-    auto wheelCapabilityInfoCallback = [this, wheelCapabilityInfoCmd]() {
+    auto wheelCapabilityInfoCallback = [weakThis = std::weak_ptr<MotionManager>(shared_from_this()),
+        wheelCapabilityInfoCmd]() {
+        auto sharedThis = weakThis.lock();
+        if (!sharedThis) {
+            return;
+        }
         {
-            std::lock_guard<std::mutex> lock(wheelCapabilityInfoMutex_);
-            wheelCapabilityInfo_ = wheelCapabilityInfoCmd->GetParams();
+            std::lock_guard<std::mutex> lock(sharedThis->wheelCapabilityInfoMutex_);
+            sharedThis->wheelCapabilityInfo_ = wheelCapabilityInfoCmd->GetParams();
         }
         HILOGI("device callback wheelCapabilityInfo_ ok");
     };
@@ -1833,14 +1843,18 @@ int32_t MotionManager::Rotate(std::shared_ptr<RotateParam> rotateParam,
 
 void MotionManager::PostRotateTimeoutTask(uint8_t taskId, int32_t durationMs)
 {
-    auto timeoutFunc = [this, taskId]() {
-        std::unique_lock<std::mutex> lock(seqCallbackMutex_);
-        auto it = seqCallbacks_.find(taskId);
-        if (it != seqCallbacks_.end()) {
+    auto timeoutFunc = [weakThis = std::weak_ptr<MotionManager>(shared_from_this()), taskId]() {
+        auto sharedThis = weakThis.lock();
+        if (!sharedThis) {
+            return;
+        }
+        std::unique_lock<std::mutex> lock(sharedThis->seqCallbackMutex_);
+        auto it = sharedThis->seqCallbacks_.find(taskId);
+        if (it != sharedThis->seqCallbacks_.end()) {
             auto cbInfo = it->second;
             HILOGI("notify rotate timeout. tokenid: %{public}s; napicmdid: %{public}s",
                 GetAnonymUint32(cbInfo.tokenId).c_str(), cbInfo.napiCmdId.c_str());
-            seqCallbacks_.erase(it);
+            sharedThis->seqCallbacks_.erase(it);
             lock.unlock();
             MechBodyControllerService::GetInstance().NotifyOperationResult(
                 cbInfo.tokenId, cbInfo.napiCmdId, ExecResult::TIMEOUT);
@@ -2097,7 +2111,11 @@ std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const st
         // 移动阶段
         if (hasDistance) {
             auto speedIt = DISTANCE_SPEED_MAP.find(moveParams->speedGear);
-            int16_t speed = (speedIt != DISTANCE_SPEED_MAP.end()) ? speedIt->second : 0;
+            if (speedIt == DISTANCE_SPEED_MAP.end()) {
+                HILOGE("Invalid speedGear: %{public}d", static_cast<int32_t>(moveParams->speedGear));
+                return result;
+            }
+            int16_t speed = speedIt->second;
             uint64_t distanceTimeMs = DistanceToMs(moveParams->distance, speed);
             uint16_t distanceTime = SafeMsToUint16(distanceTimeMs);
             int16_t forwardSpeed = GetFinalSpeed(std::signbit(moveParams->distance), speed);
@@ -2106,7 +2124,11 @@ std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const st
     } else if (hasDistance != 0) {
         // 同时移动和转弯
         auto speedIt = DISTANCE_SPEED_MAP.find(moveParams->speedGear);
-        int16_t speed = (speedIt != DISTANCE_SPEED_MAP.end()) ? speedIt->second : 0;
+        if (speedIt == DISTANCE_SPEED_MAP.end()) {
+            HILOGE("Invalid speedGear: %{public}d", static_cast<int32_t>(moveParams->speedGear));
+            return result;
+        }
+        int16_t speed = speedIt->second;
         uint64_t moveTimeMs = DistanceToMs(moveParams->distance, speed);
         uint16_t moveTime = SafeMsToUint16(moveTimeMs);
         int16_t forwardSpeed = GetFinalSpeed(std::signbit(moveParams->distance), speed);
@@ -2300,9 +2322,14 @@ int32_t MotionManager::MoveBySpeed(
     if (ret != ERR_OK) {
         return ret;
     }
-    if (wheelCapabilityInfo_.maxWheelCtrlTime != 0 && duration > wheelCapabilityInfo_.maxWheelCtrlTime) {
+    uint16_t maxWheelCtrlTime;
+    {
+        std::lock_guard<std::mutex> lock(wheelCapabilityInfoMutex_);
+        maxWheelCtrlTime = wheelCapabilityInfo_.maxWheelCtrlTime;
+    }
+    if (maxWheelCtrlTime != 0 && duration > maxWheelCtrlTime) {
         HILOGW("Duration: %{public}u, maximum wheelCtrlTime: %{public}u",
-            duration, wheelCapabilityInfo_.maxWheelCtrlTime);
+            duration, maxWheelCtrlTime);
         return WHEEL_SPEED_EXCEED_LIMIT;
     }
     return SendRotateCommand(tokenId, napiCmdId, rotateParams);
@@ -2322,9 +2349,14 @@ int32_t MotionManager::TurnBySpeed(uint32_t tokenId, std::string &napiCmdId, flo
     if (ret != ERR_OK) {
         return ret;
     }
-    if (wheelCapabilityInfo_.maxWheelCtrlTime != 0 && duration > wheelCapabilityInfo_.maxWheelCtrlTime) {
+    uint16_t maxWheelCtrlTime;
+    {
+        std::lock_guard<std::mutex> lock(wheelCapabilityInfoMutex_);
+        maxWheelCtrlTime = wheelCapabilityInfo_.maxWheelCtrlTime;
+    }
+    if (maxWheelCtrlTime != 0 && duration > maxWheelCtrlTime) {
         HILOGW("Duration: %{public}u, maximum wheelCtrlTime: %{public}u",
-            duration, wheelCapabilityInfo_.maxWheelCtrlTime);
+            duration, maxWheelCtrlTime);
         return WHEEL_SPEED_EXCEED_LIMIT;
     }
     return SendRotateCommand(tokenId, napiCmdId, rotateParams);
@@ -2562,17 +2594,91 @@ void MotionManager::HandleDoActionResponse(uint8_t taskId, ActionType actionType
     auto cbInfo = it->second;
     seqCallbacks_.erase(it);
     lock.unlock();
-    {
-        std::unique_lock<std::mutex> lock(activeTaskIdMutex_);
-        if (taskId == activeDoActionTaskId_ && cbInfo.needRestoreTracking) {
-            HILOGI("Restore tracking after DoAction. activeDoActionTaskId_ %{public}d",
-                activeDoActionTaskId_);
-            needSendTrackingData_ = true;
-        }
+    if (StartRestoreTrackingIfNeeded(taskId, actionType, cbInfo.needRestoreTracking)) {
+        StartTrackingRestoreMonitor(taskId);
     }
-
     MechBodyControllerService::GetInstance().NotifyOperationResult(
         cbInfo.tokenId, cbInfo.napiCmdId, result);
+}
+
+bool MotionManager::StartRestoreTrackingIfNeeded(uint8_t taskId, ActionType actionType, bool needRestoreTracking)
+{
+    std::unique_lock<std::mutex> lock(activeTaskIdMutex_);
+    if (taskId != activeDoActionTaskId_ || !needRestoreTracking) {
+        return false;
+    }
+    // 先将头部物理性地移回中心位置，否则0x222跟踪框架会中断正在进行的GO_CENTER动作
+    if (actionType == ActionType::HEAD_TURN_TO_BASE &&
+        deviceBaseInfo_.devType == static_cast<uint8_t>(MechType::WHEEL_BASE)) {
+        HILOGI("Wheel GO_CENTER acked, wait head back to center before restore tracking. taskId=%{public}d",
+            taskId);
+        return true;
+    }
+    HILOGI("Restore tracking after DoAction. activeDoActionTaskId_ %{public}d", activeDoActionTaskId_);
+    needSendTrackingData_ = true;
+    return false;
+}
+
+void MotionManager::StartTrackingRestoreMonitor(uint8_t taskId)
+{
+    {
+        std::unique_lock<std::mutex> lock(activeTaskIdMutex_);
+        wheelCenterRestoreActive_ = true;
+        wheelCenterRestoreTaskId_ = taskId;
+    }
+    int64_t deadline = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count()) + CENTER_MAX_WAIT_INTERVAL;
+    HILOGI("StartTrackingRestoreMonitor taskId=%{public}d, deadline=%{public}" PRId64, taskId, deadline);
+    if (!eventHandler_) {
+        HILOGE("eventHandler_ is null, restore tracking directly, taskId=%{public}d", taskId);
+        needSendTrackingData_ = true;
+        std::unique_lock<std::mutex> lock(activeTaskIdMutex_);
+        wheelCenterRestoreActive_ = false;
+        return;
+    }
+    CheckTrackingRestoreCondition(taskId, deadline);
+}
+
+void MotionManager::CheckTrackingRestoreCondition(uint8_t taskId, int64_t deadline)
+{
+    // Called on eventHandler_ thread; guard with weak_ptr in posted task.
+    EulerAngles cur;
+    {
+        std::unique_lock<std::mutex> lock(deviceStatusMutex_);
+        cur = deviceStatus_->eulerAngles;
+    }
+    int64_t now = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    bool centered = std::abs(cur.yaw) <= CENTER_ANGLE_TOLERANCE &&
+        std::abs(cur.pitch) <= CENTER_ANGLE_TOLERANCE;
+    bool expired = now >= deadline;
+    if (!centered && !expired) {
+        if (!eventHandler_) {
+            HILOGE("eventHandler_ is null, stop center restore monitor, taskId=%{public}d", taskId);
+            return;
+        }
+        auto monitorTask = [weakThis = std::weak_ptr<MotionManager>(shared_from_this()),
+            taskId, deadline]() {
+            auto sharedThis = weakThis.lock();
+            if (!sharedThis) {
+                return;
+            }
+            sharedThis->CheckTrackingRestoreCondition(taskId, deadline);
+        };
+        std::string taskName = EVENT_THREAD_NAME + "_CenterRestore" + std::to_string(taskId);
+        eventHandler_->PostTask(monitorTask, taskName, CENTER_MONITOR_INTERVAL);
+        return;
+    }
+    {
+        std::unique_lock<std::mutex> lock(activeTaskIdMutex_);
+        if (!wheelCenterRestoreActive_ || wheelCenterRestoreTaskId_ != taskId) {
+            return; // superseded by a newer DoAction
+        }
+        wheelCenterRestoreActive_ = false;
+    }
+    needSendTrackingData_ = true;
+    HILOGI("Head back to center (%{public}d), restore tracking, taskId=%{public}d",
+        static_cast<int>(centered), taskId);
 }
 
 ExecResult MotionManager::ExtractMotionControlResult(std::shared_ptr<CommandBase> command)
@@ -3543,7 +3649,10 @@ int32_t MotionManager::IsSupportAction(uint32_t tokenId, ActionType actionType, 
             isSupport = deviceCapabilityInfo_.centerAble;
         }
     } else if (actionType == ActionType::BASE_TURN_TO_HEAD) {
-        isSupport = wheelCapabilityInfo_.chassisCenteringCap == 1;
+        {
+            std::lock_guard<std::mutex> lock(wheelCapabilityInfoMutex_);
+            isSupport = wheelCapabilityInfo_.chassisCenteringCap == 1;
+        }
     } else {
         isSupport = isSupportMoveCapability(actionType);
     }
