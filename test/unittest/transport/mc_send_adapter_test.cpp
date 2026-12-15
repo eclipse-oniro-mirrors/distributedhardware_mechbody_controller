@@ -19,6 +19,7 @@
 #include "ble_send_manager.h"
 #include <atomic>
 #include <chrono>
+#include <shared_mutex>
 #include <thread>
 
 using namespace testing;
@@ -28,7 +29,9 @@ namespace OHOS {
 namespace MechBodyController {
 
 namespace {
-constexpr int32_t TEST_ERROR_NO_LISTENERS = -10001; // ERROR_NO_LISTENERS from bluetooth_errorcode.h
+// Mirrors the file-local ERROR_NO_LISTENERS in services/src/ble_send_manager.cpp;
+// it is not defined in bluetooth_errorcode.h.
+constexpr int32_t TEST_ERROR_NO_LISTENERS = -10001;
 constexpr int32_t WAIT_POLL_INTERVAL_MS = 5;
 
 size_t GetBleListenerCount()
@@ -36,6 +39,12 @@ size_t GetBleListenerCount()
     auto &manager = BleSendManager::GetInstance();
     std::lock_guard<std::mutex> lock(manager.bleReceviceMutex_);
     return manager.bleReceviceListeners_.size();
+}
+
+size_t GetPendingRequestCount(const std::shared_ptr<TransportSendAdapter> &adapter)
+{
+    std::unique_lock<std::shared_mutex> lock(adapter->responseMutex_);
+    return adapter->pendingRequests_.size();
 }
 
 template<typename Predicate>
@@ -151,6 +160,8 @@ HWTEST_F(TransportSendAdapterTest, RegisterBluetoothListener_ShouldReturnOK, Tes
     int32_t unregisterRet = BleSendManager::GetInstance().UnRegisterTransportSendAdapter(
         adapter->receviceListener_);
     EXPECT_EQ(unregisterRet, ERR_OK);
+    // Break the adapter<->listener shared_ptr cycle so the isolated adapter can be freed.
+    adapter->receviceListener_ = nullptr;
 }
 
 /**
@@ -174,6 +185,8 @@ HWTEST_F(TransportSendAdapterTest, UnRegisterBluetoothListener_ShouldReturnOK, T
     EXPECT_EQ(GetBleListenerCount(), listenerCountBefore + 1);
     EXPECT_EQ(adapter->UnRegisterBluetoothListener(), ERR_OK);
     EXPECT_EQ(GetBleListenerCount(), listenerCountBefore);
+    // Break the adapter<->listener shared_ptr cycle so the isolated adapter can be freed.
+    adapter->receviceListener_ = nullptr;
 }
 
 /**
@@ -197,6 +210,8 @@ HWTEST_F(TransportSendAdapterTest, UnRegisterBluetoothListener_ShouldReturnOK_Af
     EXPECT_EQ(ret, ERR_OK);
     int32_t unregisterRet = BleSendManager::GetInstance().UnRegisterTransportSendAdapter(listener);
     EXPECT_EQ(unregisterRet, TEST_ERROR_NO_LISTENERS);
+    // Break the adapter<->listener shared_ptr cycle so the isolated adapter can be freed.
+    adapter->receviceListener_ = nullptr;
 }
 
 /**
@@ -273,8 +288,8 @@ HWTEST_F(TransportSendAdapterTest, OnReceive_ShouldReturnOK_WhenIsAckIsFalseAndC
     int32_t ret = sendAdapter_->OnReceive(false, 0, dataBuffer);
     EXPECT_EQ(ret, ERR_OK);
 
-    // Side effect: no notification is delivered when the command is null.
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    // CreateFromData returning nullptr makes OnReceive return synchronously before any
+    // task is posted, so no notification can be delivered; no sleep is needed.
     EXPECT_EQ(listener->buttonEventCount_.load(), 0);
     ASSERT_EQ(subscriptionCenter.UnSubscribe(CMD_TYPE_BUTTON_EVENT_NOTIFY, listener), ERR_OK);
 }
@@ -520,15 +535,26 @@ HWTEST_F(TransportSendAdapterTest, SendCommand_ShouldNotPushResponseTask_WhenBle
 
     const bool previousBleStatus = MechConnectManager::GetInstance().GetLocalDeviceBleStatus();
     MechConnectManager::GetInstance().UpdateBleStatus(false);
-    size_t pendingBefore = sendAdapter_->pendingRequests_.size();
+    size_t pendingBefore = GetPendingRequestCount(sendAdapter_);
 
     // When: BLE未连接时发送命令
     int32_t ret = sendAdapter_->SendCommand(cmd);
     EXPECT_EQ(ret, ERR_OK);
 
-    // Then: 异步任务在BLE状态检查处提前返回，不会登记应答请求
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    EXPECT_EQ(sendAdapter_->pendingRequests_.size(), pendingBefore);
+    // Then: 异步任务在BLE状态检查处提前返回，不会登记应答请求。
+    // 投递栅栏任务：sendEventHandler_ 按 FIFO 执行，栅栏完成即证明先前的 sendTask 已运行，
+    // 避免固定 sleep 导致“任务还没执行所以断言空过”。
+    std::atomic<bool> sendTaskDrained {false};
+    bool barrierPosted = false;
+    if (sendAdapter_->sendEventHandler_ != nullptr) {
+        sendAdapter_->sendEventHandler_->PostTask([&sendTaskDrained]() { sendTaskDrained = true; }, 0);
+        barrierPosted = true;
+    }
+    EXPECT_TRUE(barrierPosted);
+    if (barrierPosted) {
+        EXPECT_TRUE(WaitUntil([&sendTaskDrained]() { return sendTaskDrained.load(); }));
+    }
+    EXPECT_EQ(GetPendingRequestCount(sendAdapter_), pendingBefore);
 
     MechConnectManager::GetInstance().UpdateBleStatus(previousBleStatus);
 }

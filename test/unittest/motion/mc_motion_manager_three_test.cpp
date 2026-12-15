@@ -39,10 +39,6 @@ using namespace OHOS;
 namespace OHOS {
 namespace MechBodyController {
 
-// Must match the service-side AILIFESVC_BUNDLE_NAME so the listener branch is reached.
-// Hex escapes keep the vendor literal out of the test source.
-constexpr char AILIFESVC_BUNDLE_NAME[] = "com.h\x75\x61\x77\x65\x69.hmos.ailifesvc";
-
 // Mock IRemoteObject that simulates AppMgr IPC responses
 // sendRequestResult_ controls the return value of SendRequest itself (0 = NO_ERROR).
 // When sendRequestResult_ is NO_ERROR, replyResult_ is written to the reply parcel
@@ -2290,7 +2286,7 @@ HWTEST_F(MotionManagerThreeTest, OnAppStateChanged_Normal_001, TestSize.Level1)
 /**
  * @tc.name  : OnAbilityStateChanged_DeviceConnectBackground_001
  * @tc.number: OnAbilityStateChanged_DeviceConnectBackground_001
- * @tc.desc  : Test OnAbilityStateChanged with DEVICE_CONNECT_ABILITY_NAME + AILIFESVC_BUNDLE_NAME +
+ * @tc.desc  : Test OnAbilityStateChanged with DEVICE_CONNECT_ABILITY_NAME
  *             BACKGROUND state triggers StartFirstConnectWindow (which returns non-ERR_OK in test env,
  *             causing ConnectAbility fallback).
  */
@@ -2304,8 +2300,6 @@ HWTEST_F(MotionManagerThreeTest, OnAbilityStateChanged_DeviceConnectBackground_0
     motionMgr->isFirstConnectedAbilityForground = true;
 
     AppExecFwk::AbilityStateData abilityStateData;
-    // AILIFESVC_BUNDLE_NAME
-    abilityStateData.bundleName = AILIFESVC_BUNDLE_NAME;
     abilityStateData.abilityName = "OneHopDeviceAbility"; // DEVICE_CONNECT_ABILITY_NAME
     abilityStateData.abilityState = 4; // ABILITY_STATE_BACKGROUND
 

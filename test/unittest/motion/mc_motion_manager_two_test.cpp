@@ -2436,13 +2436,13 @@ HWTEST_F(MotionManagerTwoTest, HandelRotateSpeedParam_003, TestSize.Level1)
     motionMgr->RegisterEventListener();
 
     // Set restrictive limits so calculated positions exceed them
-    // yawResult after normalization+YAW_OFFSET ≈ -1.08, set negMax.yaw=-0.5 to trigger NEG_LIMITED
+    // yawResult after normalization+YAW_OFFSET ≈ -1.08, positive yawSpeed → POS_LIMITED
     motionMgr->deviceStatus_->rotationLimitWithOffset.negMax.yaw = -0.5f;
     motionMgr->deviceStatus_->rotationLimitWithOffset.posMax.yaw = 0.5f;
-    // rollResult after normalization ≈ -2.5, set negMax.roll=-1.0 to trigger NEG_LIMITED
+    // rollResult after normalization ≈ -2.5, positive rollSpeed → POS_LIMITED
     motionMgr->deviceStatus_->rotationLimitWithOffset.negMax.roll = -1.0f;
     motionMgr->deviceStatus_->rotationLimitWithOffset.posMax.roll = 1.0f;
-    // pitchResult after normalization ≈ -2.28, set negMax.pitch=-1.0 to trigger NEG_LIMITED
+    // pitchResult after normalization ≈ -2.28, positive pitchSpeed → POS_LIMITED
     motionMgr->deviceStatus_->rotationLimitWithOffset.negMax.pitch = -1.0f;
     motionMgr->deviceStatus_->rotationLimitWithOffset.posMax.pitch = 1.0f;
 
@@ -2478,13 +2478,13 @@ HWTEST_F(MotionManagerTwoTest, HandelRotateSpeedParam_004, TestSize.Level1)
     motionMgr->RegisterEventListener();
 
     // Set restrictive limits so high-speed results exceed them
-    // yawResult after normalization+YAW_OFFSET ≈ -2.20, set negMax.yaw=-0.5 to trigger NEG_LIMITED
+    // yawResult after normalization+YAW_OFFSET ≈ -2.20, positive yawSpeed → POS_LIMITED
     motionMgr->deviceStatus_->rotationLimitWithOffset.negMax.yaw = -0.5f;
     motionMgr->deviceStatus_->rotationLimitWithOffset.posMax.yaw = 0.5f;
-    // rollResult after normalization ≈ 1.20, set posMax.roll=0.5 to trigger POS_LIMITED
+    // rollResult after normalization ≈ 1.20, positive rollSpeed → POS_LIMITED
     motionMgr->deviceStatus_->rotationLimitWithOffset.negMax.roll = -0.5f;
     motionMgr->deviceStatus_->rotationLimitWithOffset.posMax.roll = 0.5f;
-    // pitchResult after normalization ≈ -1.92, set negMax.pitch=-0.5 to trigger NEG_LIMITED
+    // pitchResult after normalization ≈ -1.92, positive pitchSpeed → POS_LIMITED
     motionMgr->deviceStatus_->rotationLimitWithOffset.negMax.pitch = -0.5f;
     motionMgr->deviceStatus_->rotationLimitWithOffset.posMax.pitch = 0.5f;
 
