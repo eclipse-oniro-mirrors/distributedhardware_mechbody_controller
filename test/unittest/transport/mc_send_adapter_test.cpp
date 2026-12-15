@@ -17,14 +17,86 @@
 #include "mc_command_factory.h"
 #include "mc_connect_manager.h"
 #include "ble_send_manager.h"
-#include <thread>
+#include <atomic>
 #include <chrono>
+#include <shared_mutex>
+#include <thread>
 
 using namespace testing;
 using namespace testing::ext;
 
 namespace OHOS {
 namespace MechBodyController {
+
+namespace {
+// Mirrors the file-local ERROR_NO_LISTENERS in services/src/ble_send_manager.cpp;
+// it is not defined in bluetooth_errorcode.h.
+constexpr int32_t TEST_ERROR_NO_LISTENERS = -10001;
+constexpr int32_t WAIT_POLL_INTERVAL_MS = 5;
+
+size_t GetBleListenerCount()
+{
+    auto &manager = BleSendManager::GetInstance();
+    std::lock_guard<std::mutex> lock(manager.bleReceviceMutex_);
+    return manager.bleReceviceListeners_.size();
+}
+
+size_t GetPendingRequestCount(const std::shared_ptr<TransportSendAdapter> &adapter)
+{
+    std::unique_lock<std::shared_mutex> lock(adapter->responseMutex_);
+    return adapter->pendingRequests_.size();
+}
+
+template<typename Predicate>
+bool WaitUntil(Predicate predicate, int32_t timeoutMs = 1000)
+{
+    auto start = std::chrono::steady_clock::now();
+    while (!predicate()) {
+        auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        if (elapsedMs > timeoutMs) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(WAIT_POLL_INTERVAL_MS));
+    }
+    return true;
+}
+
+class CountingMechEventListener : public IMechEventListener {
+public:
+    void MechAttitudeNotify(const std::shared_ptr<CommonRegisterMechPositionInfoCmd> &) override {}
+    void MechButtonEventNotify(const std::shared_ptr<CommonRegisterMechKeyEventCmd> &) override
+    {
+        buttonEventCount_.fetch_add(1);
+    }
+    void MechParamNotify(const std::shared_ptr<CommonRegisterMechStateInfoCmd> &) override {}
+    void MechGenericEventNotify(const std::shared_ptr<NormalRegisterMechGenericEventCmd> &) override {}
+    void MechCliffInfoNotify(const std::shared_ptr<RegisterMechCliffInfoCmd> &) override {}
+    void MechObstacleInfoNotify(const std::shared_ptr<RegisterMechObstacleInfoCmd> &) override {}
+    void MechExecutionResultNotify(const std::shared_ptr<RegisterMechControlResultCmd> &) override {}
+    void MechWheelZoomNotify(const std::shared_ptr<RegisterMechWheelDataCmd> &) override {}
+    void MechTrackingStatusNotify(const std::shared_ptr<CommonRegisterMechTrackingEnableCmd> &) override {}
+
+    std::atomic<int32_t> buttonEventCount_ {0};
+};
+
+class CountingCommand : public CommandBase {
+public:
+    std::shared_ptr<MechDataBuffer> Marshal() const override
+    {
+        return nullptr;
+    }
+
+    void TriggerResponse(std::shared_ptr<MechDataBuffer>) override
+    {
+        responseCount_.fetch_add(1);
+    }
+
+    std::atomic<int32_t> responseCount_ {0};
+    std::atomic<int32_t> timeoutCount_ {0};
+    std::atomic<int32_t> timeoutResetCount_ {0};
+};
+} // namespace
 
 std::shared_ptr<TransportSendAdapter> TransportSendAdapterTest::sendAdapter_ = nullptr;
 
@@ -78,8 +150,18 @@ HWTEST_F(TransportSendAdapterTest, SendCommand_ShouldReturnOK_WhenCommandIsValid
 */
 HWTEST_F(TransportSendAdapterTest, RegisterBluetoothListener_ShouldReturnOK, TestSize.Level1)
 {
-    int32_t ret = sendAdapter_->RegisterBluetoothListener();
+    // Use an isolated adapter (skipInit) so the global test adapter is not affected.
+    auto adapter = std::make_shared<TransportSendAdapter>(true);
+    int32_t ret = adapter->RegisterBluetoothListener();
     EXPECT_EQ(ret, ERR_OK);
+    ASSERT_NE(adapter->receviceListener_, nullptr);
+
+    // Side effect: the listener is actually registered in BleSendManager.
+    int32_t unregisterRet = BleSendManager::GetInstance().UnRegisterTransportSendAdapter(
+        adapter->receviceListener_);
+    EXPECT_EQ(unregisterRet, ERR_OK);
+    // Break the adapter<->listener shared_ptr cycle so the isolated adapter can be freed.
+    adapter->receviceListener_ = nullptr;
 }
 
 /**
@@ -89,8 +171,22 @@ HWTEST_F(TransportSendAdapterTest, RegisterBluetoothListener_ShouldReturnOK, Tes
 */
 HWTEST_F(TransportSendAdapterTest, UnRegisterBluetoothListener_ShouldReturnOK, TestSize.Level1)
 {
-    int32_t ret = sendAdapter_->UnRegisterBluetoothListener();
+    auto adapter = std::make_shared<TransportSendAdapter>(true);
+    ASSERT_EQ(adapter->receviceListener_, nullptr);
+
+    // Branch 1: no listener -> BleSendManager registration table stays unchanged.
+    size_t listenerCountBefore = GetBleListenerCount();
+    int32_t ret = adapter->UnRegisterBluetoothListener();
     EXPECT_EQ(ret, ERR_OK);
+    EXPECT_EQ(GetBleListenerCount(), listenerCountBefore);
+
+    // Branch 2: registered listener -> unregister actually removes it from BleSendManager.
+    ASSERT_EQ(adapter->RegisterBluetoothListener(), ERR_OK);
+    EXPECT_EQ(GetBleListenerCount(), listenerCountBefore + 1);
+    EXPECT_EQ(adapter->UnRegisterBluetoothListener(), ERR_OK);
+    EXPECT_EQ(GetBleListenerCount(), listenerCountBefore);
+    // Break the adapter<->listener shared_ptr cycle so the isolated adapter can be freed.
+    adapter->receviceListener_ = nullptr;
 }
 
 /**
@@ -100,15 +196,22 @@ HWTEST_F(TransportSendAdapterTest, UnRegisterBluetoothListener_ShouldReturnOK, T
 */
 HWTEST_F(TransportSendAdapterTest, UnRegisterBluetoothListener_ShouldReturnOK_AfterRegister, TestSize.Level1)
 {
-    // Given: 先注册listener
-    int32_t ret = sendAdapter_->RegisterBluetoothListener();
+    // Given: 使用独立适配器注册listener
+    auto adapter = std::make_shared<TransportSendAdapter>(true);
+    int32_t ret = adapter->RegisterBluetoothListener();
     EXPECT_EQ(ret, ERR_OK);
+    auto listener = adapter->receviceListener_;
+    ASSERT_NE(listener, nullptr);
 
     // When: 注销listener
-    ret = sendAdapter_->UnRegisterBluetoothListener();
+    ret = adapter->UnRegisterBluetoothListener();
 
-    // Then: 验证返回成功
+    // Then: 返回成功，且listener已从BleSendManager移除
     EXPECT_EQ(ret, ERR_OK);
+    int32_t unregisterRet = BleSendManager::GetInstance().UnRegisterTransportSendAdapter(listener);
+    EXPECT_EQ(unregisterRet, TEST_ERROR_NO_LISTENERS);
+    // Break the adapter<->listener shared_ptr cycle so the isolated adapter can be freed.
+    adapter->receviceListener_ = nullptr;
 }
 
 /**
@@ -176,9 +279,19 @@ HWTEST_F(TransportSendAdapterTest, OnReceive_ShouldReturnError_WhenDataBufferIsN
 */
 HWTEST_F(TransportSendAdapterTest, OnReceive_ShouldReturnOK_WhenIsAckIsFalseAndCmdIsNull, TestSize.Level1)
 {
+    auto listener = std::make_shared<CountingMechEventListener>();
+    auto &subscriptionCenter = SubscriptionCenter::GetInstance();
+    ASSERT_EQ(subscriptionCenter.Subscribe(CMD_TYPE_BUTTON_EVENT_NOTIFY, listener), ERR_OK);
+
+    // Empty buffer -> CommandFactory::CreateFromData returns nullptr.
     auto dataBuffer = std::make_shared<MechDataBuffer>(10);
     int32_t ret = sendAdapter_->OnReceive(false, 0, dataBuffer);
     EXPECT_EQ(ret, ERR_OK);
+
+    // CreateFromData returning nullptr makes OnReceive return synchronously before any
+    // task is posted, so no notification can be delivered; no sleep is needed.
+    EXPECT_EQ(listener->buttonEventCount_.load(), 0);
+    ASSERT_EQ(subscriptionCenter.UnSubscribe(CMD_TYPE_BUTTON_EVENT_NOTIFY, listener), ERR_OK);
 }
 
 /**
@@ -188,9 +301,21 @@ HWTEST_F(TransportSendAdapterTest, OnReceive_ShouldReturnOK_WhenIsAckIsFalseAndC
 */
 HWTEST_F(TransportSendAdapterTest, OnReceive_ShouldReturnOK_WhenIsAckIsTrue, TestSize.Level1)
 {
+    // Given: 预置seqNo对应的待处理请求，用于观察应答路径的副作用
+    constexpr uint16_t seqNo = 0xA001;
+    auto cmd = std::make_shared<CountingCommand>();
+    ASSERT_EQ(sendAdapter_->PushResponseTask(cmd, seqNo), ERR_OK);
+    ASSERT_EQ(sendAdapter_->GetCmdBySeqNo(seqNo), cmd);
+
+    // When: 收到应答
     auto dataBuffer = std::make_shared<MechDataBuffer>(10);
-    int32_t ret = sendAdapter_->OnReceive(true, 0, dataBuffer);
+    int32_t ret = sendAdapter_->OnReceive(true, seqNo, dataBuffer);
     EXPECT_EQ(ret, ERR_OK);
+
+    // Then: 应答任务被异步执行，命令被触发且从pendingRequests_移除
+    ASSERT_TRUE(WaitUntil([&cmd] { return cmd->responseCount_.load() == 1; }));
+    EXPECT_EQ(cmd->responseCount_.load(), 1);
+    EXPECT_EQ(sendAdapter_->GetCmdBySeqNo(seqNo), nullptr);
 }
 
 /**
@@ -302,9 +427,23 @@ HWTEST_F(TransportSendAdapterTest, ExeResponseTask_ShouldReturnError_WhenMechDat
 */
 HWTEST_F(TransportSendAdapterTest, ExeResponseTask_ShouldReturnOK_WhenSeqNoNotFound, TestSize.Level1)
 {
+    // Given: 预置另一个seqNo的请求作为哨兵
+    constexpr uint16_t pendingSeqNo = 0xA010;
+    constexpr uint16_t notFoundSeqNo = 0xA011;
+    auto cmd = std::make_shared<CountingCommand>();
+    ASSERT_EQ(sendAdapter_->PushResponseTask(cmd, pendingSeqNo), ERR_OK);
+
+    // When: 使用不存在的seqNo执行应答任务
     auto mechDataBuffer = std::make_shared<MechDataBuffer>(10);
-    int32_t ret = sendAdapter_->ExeResponseTask(999, mechDataBuffer);
+    int32_t ret = sendAdapter_->ExeResponseTask(notFoundSeqNo, mechDataBuffer);
     EXPECT_EQ(ret, ERR_OK);
+
+    // Then: 未命中分支不触发命令、不删除其它请求
+    EXPECT_EQ(cmd->responseCount_.load(), 0);
+    EXPECT_EQ(sendAdapter_->GetCmdBySeqNo(pendingSeqNo), cmd);
+    EXPECT_EQ(sendAdapter_->GetCmdBySeqNo(notFoundSeqNo), nullptr);
+
+    sendAdapter_->RemoveRespTimeoutTask(pendingSeqNo);
 }
 
 /**
@@ -314,8 +453,22 @@ HWTEST_F(TransportSendAdapterTest, ExeResponseTask_ShouldReturnOK_WhenSeqNoNotFo
 */
 HWTEST_F(TransportSendAdapterTest, ExeRespTimeoutTask_ShouldReturnOK_WhenSeqNoNotFound, TestSize.Level1)
 {
-    int32_t ret = sendAdapter_->ExeRespTimeoutTask(999);
+    // Given: 预置另一个seqNo的请求，并设置超时回调计数
+    constexpr uint16_t pendingSeqNo = 0xA020;
+    constexpr uint16_t notFoundSeqNo = 0xA021;
+    auto cmd = std::make_shared<CountingCommand>();
+    cmd->SetTimeoutCallback([&cmd] { cmd->timeoutCount_.fetch_add(1); });
+    ASSERT_EQ(sendAdapter_->PushResponseTask(cmd, pendingSeqNo), ERR_OK);
+
+    // When: 使用不存在的seqNo执行超时任务
+    int32_t ret = sendAdapter_->ExeRespTimeoutTask(notFoundSeqNo);
     EXPECT_EQ(ret, ERR_OK);
+
+    // Then: 未命中分支不触发超时回调、不删除其它请求
+    EXPECT_EQ(cmd->timeoutCount_.load(), 0);
+    EXPECT_EQ(sendAdapter_->GetCmdBySeqNo(pendingSeqNo), cmd);
+
+    sendAdapter_->RemoveRespTimeoutTask(pendingSeqNo);
 }
 
 /**
@@ -325,8 +478,22 @@ HWTEST_F(TransportSendAdapterTest, ExeRespTimeoutTask_ShouldReturnOK_WhenSeqNoNo
 */
 HWTEST_F(TransportSendAdapterTest, ExeRespTimeoutResetTask_ShouldReturnOK_WhenSeqNoNotFound, TestSize.Level1)
 {
-    int32_t ret = sendAdapter_->ExeRespTimeoutResetTask(999);
+    // Given: 预置另一个seqNo的请求，并设置超时重置回调计数
+    constexpr uint16_t pendingSeqNo = 0xA030;
+    constexpr uint16_t notFoundSeqNo = 0xA031;
+    auto cmd = std::make_shared<CountingCommand>();
+    cmd->SetTimeoutResetCallback([&cmd] { cmd->timeoutResetCount_.fetch_add(1); });
+    ASSERT_EQ(sendAdapter_->PushResponseTask(cmd, pendingSeqNo), ERR_OK);
+
+    // When: 使用不存在的seqNo执行超时重置任务
+    int32_t ret = sendAdapter_->ExeRespTimeoutResetTask(notFoundSeqNo);
     EXPECT_EQ(ret, ERR_OK);
+
+    // Then: 未命中分支不触发重置回调（命中分支会触发同一回调）
+    EXPECT_EQ(cmd->timeoutResetCount_.load(), 0);
+    EXPECT_EQ(sendAdapter_->GetCmdBySeqNo(pendingSeqNo), cmd);
+
+    sendAdapter_->RemoveRespTimeoutTask(pendingSeqNo);
 }
 
 /**
@@ -336,26 +503,60 @@ HWTEST_F(TransportSendAdapterTest, ExeRespTimeoutResetTask_ShouldReturnOK_WhenSe
 */
 HWTEST_F(TransportSendAdapterTest, RemoveRespTimeoutTask_ShouldReturnOK_WhenSeqNoNotFound, TestSize.Level1)
 {
-    int32_t ret = sendAdapter_->RemoveRespTimeoutTask(999);
+    // Given: 预置另一个seqNo的请求作为哨兵
+    constexpr uint16_t pendingSeqNo = 0xA040;
+    constexpr uint16_t notFoundSeqNo = 0xA041;
+    auto cmd = std::make_shared<CountingCommand>();
+    ASSERT_EQ(sendAdapter_->PushResponseTask(cmd, pendingSeqNo), ERR_OK);
+
+    // When: 使用不存在的seqNo移除超时任务
+    int32_t ret = sendAdapter_->RemoveRespTimeoutTask(notFoundSeqNo);
     EXPECT_EQ(ret, ERR_OK);
+
+    // Then: 未命中分支不删除其它请求；命中分支会删除目标请求
+    EXPECT_EQ(sendAdapter_->GetCmdBySeqNo(pendingSeqNo), cmd);
+    EXPECT_EQ(sendAdapter_->GetCmdBySeqNo(notFoundSeqNo), nullptr);
+    EXPECT_EQ(sendAdapter_->RemoveRespTimeoutTask(pendingSeqNo), ERR_OK);
+    EXPECT_EQ(sendAdapter_->GetCmdBySeqNo(pendingSeqNo), nullptr);
 }
 
 /**
-* @tc.name  : SendCommand_ShouldReturnError_WhenBleNotConnected
+* @tc.name  : SendCommand_ShouldNotPushResponseTask_WhenBleNotConnected
 * @tc.number: TransportSendAdapter_Test_025
-* @tc.desc  : Test SendCommand when BLE is not connected
+* @tc.desc  : Test SendCommand returns OK but does not register a response task when BLE is disconnected
 */
-HWTEST_F(TransportSendAdapterTest, SendCommand_ShouldReturnError_WhenBleNotConnected, TestSize.Level1)
+HWTEST_F(TransportSendAdapterTest, SendCommand_ShouldNotPushResponseTask_WhenBleNotConnected, TestSize.Level1)
 {
-    // Given: 创建命令
+    // Given: 创建需要应答的命令
     CommandFactory factory;
     auto cmd = factory.CreateGetMechCameraTrackingLayoutCmd();
+    ASSERT_NE(cmd, nullptr);
+    ASSERT_TRUE(cmd->NeedResponse());
 
-    // When: 发送命令（假设BLE未连接，会返回错误）
+    const bool previousBleStatus = MechConnectManager::GetInstance().GetLocalDeviceBleStatus();
+    MechConnectManager::GetInstance().UpdateBleStatus(false);
+    size_t pendingBefore = GetPendingRequestCount(sendAdapter_);
+
+    // When: BLE未连接时发送命令
     int32_t ret = sendAdapter_->SendCommand(cmd);
-
-    // Then: 验证返回ERR_OK（任务已提交到队列，即使BLE未连接也会成功提交）
     EXPECT_EQ(ret, ERR_OK);
+
+    // Then: 异步任务在BLE状态检查处提前返回，不会登记应答请求。
+    // 投递栅栏任务：sendEventHandler_ 按 FIFO 执行，栅栏完成即证明先前的 sendTask 已运行，
+    // 避免固定 sleep 导致“任务还没执行所以断言空过”。
+    std::atomic<bool> sendTaskDrained {false};
+    bool barrierPosted = false;
+    if (sendAdapter_->sendEventHandler_ != nullptr) {
+        sendAdapter_->sendEventHandler_->PostTask([&sendTaskDrained]() { sendTaskDrained = true; }, 0);
+        barrierPosted = true;
+    }
+    EXPECT_TRUE(barrierPosted);
+    if (barrierPosted) {
+        EXPECT_TRUE(WaitUntil([&sendTaskDrained]() { return sendTaskDrained.load(); }));
+    }
+    EXPECT_EQ(GetPendingRequestCount(sendAdapter_), pendingBefore);
+
+    MechConnectManager::GetInstance().UpdateBleStatus(previousBleStatus);
 }
 
 /**
@@ -378,6 +579,10 @@ HWTEST_F(TransportSendAdapterTest, BleReceviceListenerImpl_OnReceive_ValidData, 
 */
 HWTEST_F(TransportSendAdapterTest, OnReceive_ShouldReturnOK_WhenIsAckFalseAndCmdIsValid, TestSize.Level1)
 {
+    auto listener = std::make_shared<CountingMechEventListener>();
+    auto &subscriptionCenter = SubscriptionCenter::GetInstance();
+    ASSERT_EQ(subscriptionCenter.Subscribe(CMD_TYPE_BUTTON_EVENT_NOTIFY, listener), ERR_OK);
+
     // Construct data buffer with cmdSet=0x02, cmdId=0x40 (CMD_TYPE_BUTTON_EVENT_NOTIFY)
     // plus enough bytes for Unmarshal (RPT_SIZE=8, need Size >= 10)
     auto dataBuffer = std::make_shared<MechDataBuffer>(20);
@@ -393,6 +598,11 @@ HWTEST_F(TransportSendAdapterTest, OnReceive_ShouldReturnOK_WhenIsAckFalseAndCmd
     dataBuffer->AppendUint8(0x00); // reserved
     int32_t ret = sendAdapter_->OnReceive(false, 1, dataBuffer);
     EXPECT_EQ(ret, ERR_OK);
+
+    // Side effect: the parsed command is delivered to the subscribed listener.
+    ASSERT_TRUE(WaitUntil([&listener] { return listener->buttonEventCount_.load() == 1; }));
+    EXPECT_EQ(listener->buttonEventCount_.load(), 1);
+    ASSERT_EQ(subscriptionCenter.UnSubscribe(CMD_TYPE_BUTTON_EVENT_NOTIFY, listener), ERR_OK);
 }
 
 /**
@@ -402,9 +612,21 @@ HWTEST_F(TransportSendAdapterTest, OnReceive_ShouldReturnOK_WhenIsAckFalseAndCmd
 */
 HWTEST_F(TransportSendAdapterTest, OnReceive_ShouldReturnOK_WhenIsAckTrueAndEventHandlerIsValid, TestSize.Level1)
 {
+    // Given: 预置seqNo对应的待处理请求
+    constexpr uint16_t seqNo = 0xA002;
+    auto cmd = std::make_shared<CountingCommand>();
+    ASSERT_EQ(sendAdapter_->PushResponseTask(cmd, seqNo), ERR_OK);
+    ASSERT_EQ(sendAdapter_->GetCmdBySeqNo(seqNo), cmd);
+
+    // When: 收到应答
     auto dataBuffer = std::make_shared<MechDataBuffer>(10);
-    int32_t ret = sendAdapter_->OnReceive(true, 1, dataBuffer);
+    int32_t ret = sendAdapter_->OnReceive(true, seqNo, dataBuffer);
     EXPECT_EQ(ret, ERR_OK);
+
+    // Then: 应答处理任务被投递并消费该请求
+    ASSERT_TRUE(WaitUntil([&cmd] { return cmd->responseCount_.load() == 1; }));
+    EXPECT_EQ(cmd->responseCount_.load(), 1);
+    EXPECT_EQ(sendAdapter_->GetCmdBySeqNo(seqNo), nullptr);
 }
 
 /**

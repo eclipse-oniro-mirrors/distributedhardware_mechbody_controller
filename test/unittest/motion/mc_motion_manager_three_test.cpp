@@ -15,6 +15,8 @@
 
 #include "mc_motion_manager_three_test.h"
 
+#include <algorithm>
+
 #include "mechbody_controller_log.h"
 #include "mechbody_controller_service.h"
 #include "mc_motion_manager_test.h"
@@ -750,26 +752,28 @@ HWTEST_F(MotionManagerThreeTest, RegisterAbilityStateChangeListener_AlreadyRegis
  */
 HWTEST_F(MotionManagerThreeTest, RegisterAbilityStateChangeListener_RegisterFailed, TestSize.Level2)
 {
-    // Given: MotionManager instance with appChangeListener_ already set
-    // 预置appChangeListener_为非空，使RegisterAbilityStateChangeListener在守卫检查处提前返回，
-    // 避免跨DSO调用RegisterApplicationStateObserver导致CFI check失败
+    // Given: a valid IAppMgr whose RegisterApplicationStateObserver IPC fails.
     int32_t mechId = 100;
     auto mockAdapter = std::make_shared<MockTransportSendAdapter>();
     std::shared_ptr<MotionManager> motionMgr = std::make_shared<MotionManager>(mockAdapter, mechId);
     motionMgr->RegisterEventListener();
+    motionMgr->appChangeListener_ = nullptr;
 
-    auto existingListener = new AbilityStateListener(motionMgr);
-    motionMgr->appChangeListener_ = existingListener;
+    // sendRequestResult != 0 makes the proxy return an error, so registration fails.
+    sptr<MockAppMgrRemoteObject> mockAppMgrObj = new MockAppMgrRemoteObject(ERR_OK, -1);
+    sptr<MockSystemAbilityManager> mockSamgr = new MockSystemAbilityManager();
+    mockSamgr->SetAppMgrObject(mockAppMgrObj);
+    SystemAbilityManagerClient::GetInstance().systemAbilityManager_ = mockSamgr;
 
-    // When: Call RegisterAbilityStateChangeListener with appChangeListener_ already set
+    // When: RegisterApplicationStateObserver returns non-ERR_OK
     motionMgr->RegisterAbilityStateChangeListener();
 
-    // Then: appChangeListener_ remains unchanged (early return at guard check, skip duplicate registration)
-    EXPECT_EQ(motionMgr->appChangeListener_.GetRefPtr(),
-        static_cast<AppExecFwk::IApplicationStateObserver*>(existingListener));
+    // Then: the SUT attempted the registration and rolled back the listener on failure.
+    EXPECT_EQ(mockAppMgrObj->sendRequestCallCount, 1);
+    EXPECT_EQ(motionMgr->appChangeListener_.GetRefPtr(), nullptr);
 
     // Clean up
-    motionMgr->appChangeListener_ = nullptr;
+    SystemAbilityManagerClient::GetInstance().DestroySystemAbilityManagerObject();
 }
 
 /**
@@ -796,7 +800,9 @@ HWTEST_F(MotionManagerThreeTest, UnRegisterAbilityStateChangeListener_AppManager
     // When: Call UnRegisterAbilityStateChangeListener with appManager == nullptr
     motionMgr->UnRegisterAbilityStateChangeListener();
 
-    // Then: appChangeListener_ remains unchanged (early return at line 587)
+    // Then: the SUT attempted to obtain the appManager proxy once and returned early without
+    // unregistering the listener.
+    EXPECT_EQ(mockSamgr->getSystemAbilityCallCount, 1);
     EXPECT_EQ(motionMgr->appChangeListener_.GetRefPtr(),
         static_cast<AppExecFwk::IApplicationStateObserver*>(existingListener));
 
@@ -850,20 +856,29 @@ HWTEST_F(MotionManagerThreeTest, UnRegisterAbilityStateChangeListener_ListenerNu
  */
 HWTEST_F(MotionManagerThreeTest, UnRegisterAbilityStateChangeListener_UnregisterFailed, TestSize.Level2)
 {
-    // Given: MotionManager instance with appChangeListener_ == nullptr
-    // 设appChangeListener_为nullptr，使UnRegisterAbilityStateChangeListener跳过
-    // UnregisterApplicationStateObserver跨DSO调用，避免CFI check失败
+    // Given: a registered listener and a valid IAppMgr whose Unregister IPC fails.
     int32_t mechId = 100;
     auto mockAdapter = std::make_shared<MockTransportSendAdapter>();
     std::shared_ptr<MotionManager> motionMgr = std::make_shared<MotionManager>(mockAdapter, mechId);
     motionMgr->RegisterEventListener();
-    motionMgr->appChangeListener_ = nullptr;
+    auto existingListener = new AbilityStateListener(motionMgr);
+    motionMgr->appChangeListener_ = existingListener;
 
-    // When: Call UnRegisterAbilityStateChangeListener with appChangeListener_ == nullptr
+    // sendRequestResult != 0 makes UnregisterApplicationStateObserver return an error.
+    sptr<MockAppMgrRemoteObject> mockAppMgrObj = new MockAppMgrRemoteObject(ERR_OK, -1);
+    sptr<MockSystemAbilityManager> mockSamgr = new MockSystemAbilityManager();
+    mockSamgr->SetAppMgrObject(mockAppMgrObj);
+    SystemAbilityManagerClient::GetInstance().systemAbilityManager_ = mockSamgr;
+
+    // When: UnregisterApplicationStateObserver returns non-ERR_OK
     motionMgr->UnRegisterAbilityStateChangeListener();
 
-    // Then: appChangeListener_ remains nullptr (guard check skips unregister)
-    EXPECT_TRUE(motionMgr->appChangeListener_ == nullptr);
+    // Then: the SUT attempted the unregister and cleared the listener even on failure.
+    EXPECT_EQ(mockAppMgrObj->sendRequestCallCount, 1);
+    EXPECT_EQ(motionMgr->appChangeListener_.GetRefPtr(), nullptr);
+
+    // Clean up
+    SystemAbilityManagerClient::GetInstance().DestroySystemAbilityManagerObject();
 }
 
 /**
@@ -1001,7 +1016,8 @@ HWTEST_F(MotionManagerThreeTest, OnAbilityStateChanged_OtherAbility, TestSize.Le
 
     auto listener = new AbilityStateListener(motionMgr);
 
-    motionMgr->isFirstConnectedAbilityForground = false;
+    // Use a non-default sentinel so a no-op cannot masquerade as correct behaviour.
+    motionMgr->isFirstConnectedAbilityForground = true;
 
     AppExecFwk::AbilityStateData abilityStateData;
     abilityStateData.bundleName = "com.example.app";
@@ -1010,6 +1026,15 @@ HWTEST_F(MotionManagerThreeTest, OnAbilityStateChanged_OtherAbility, TestSize.Le
 
     listener->OnAbilityStateChanged(abilityStateData);
 
+    // Unrelated ability does not touch the flag.
+    EXPECT_TRUE(motionMgr->isFirstConnectedAbilityForground);
+
+    // Contrast: the first-connect ability background branch does reset the flag.
+    AppExecFwk::AbilityStateData firstConnectData;
+    firstConnectData.bundleName = "com.ohos.mechbodyui";
+    firstConnectData.abilityName = "MechFirstConnectAbility";
+    firstConnectData.abilityState = 4; // ABILITY_STATE_BACKGROUND
+    listener->OnAbilityStateChanged(firstConnectData);
     EXPECT_FALSE(motionMgr->isFirstConnectedAbilityForground);
 }
 
@@ -1136,22 +1161,23 @@ HWTEST_F(MotionManagerThreeTest, MechkitFaultInfoReport_DownWard_001, TestSize.L
 HWTEST_F(MotionManagerThreeTest, MechkitFaultInfoReport_NoOp_001, TestSize.Level1)
 {
     auto motionMgr = CreateMotionManagerForBranch();
-    motionMgr->controlInfo_.fastRotation = 0;
-    motionMgr->controlInfo_.turnLeft = 0;
-    motionMgr->controlInfo_.turnRight = 0;
-    motionMgr->controlInfo_.upWard = 0;
-    motionMgr->controlInfo_.downWard = 0;
+    // Non-zero sentinels: a spurious increment would change them.
+    motionMgr->controlInfo_.fastRotation = 2;
+    motionMgr->controlInfo_.turnLeft = 3;
+    motionMgr->controlInfo_.turnRight = 4;
+    motionMgr->controlInfo_.upWard = 5;
+    motionMgr->controlInfo_.downWard = 6;
 
     RotateBySpeedParam param;
     param.speed.yawSpeed = 0.0f;
     param.speed.pitchSpeed = 0.0f;
     motionMgr->MechkitFaultInfoReport(param);
 
-    EXPECT_EQ(motionMgr->controlInfo_.fastRotation, 0u);
-    EXPECT_EQ(motionMgr->controlInfo_.turnLeft, 0u);
-    EXPECT_EQ(motionMgr->controlInfo_.turnRight, 0u);
-    EXPECT_EQ(motionMgr->controlInfo_.upWard, 0u);
-    EXPECT_EQ(motionMgr->controlInfo_.downWard, 0u);
+    EXPECT_EQ(motionMgr->controlInfo_.fastRotation, 2u);
+    EXPECT_EQ(motionMgr->controlInfo_.turnLeft, 3u);
+    EXPECT_EQ(motionMgr->controlInfo_.turnRight, 4u);
+    EXPECT_EQ(motionMgr->controlInfo_.upWard, 5u);
+    EXPECT_EQ(motionMgr->controlInfo_.downWard, 6u);
 }
 
 /**
@@ -1182,10 +1208,11 @@ HWTEST_F(MotionManagerThreeTest, MechkitDfxGetStick_001, TestSize.Level1)
 HWTEST_F(MotionManagerThreeTest, MechkitDfxGetStick_002, TestSize.Level1)
 {
     auto motionMgr = CreateMotionManagerForBranch();
-    motionMgr->controlInfo_.stickNum = 0;
+    // Non-zero sentinel: a spurious increment would change it.
+    motionMgr->controlInfo_.stickNum = 3;
 
     motionMgr->MechkitDfxGetStick(0, 0);
-    EXPECT_EQ(motionMgr->controlInfo_.stickNum, 0u);
+    EXPECT_EQ(motionMgr->controlInfo_.stickNum, 3u);
 }
 
 /**
@@ -1198,8 +1225,15 @@ HWTEST_F(MotionManagerThreeTest, DfxGetSendCmdInfo_001, TestSize.Level1)
     auto motionMgr = CreateMotionManagerForBranch();
     motionMgr->sendCmdInfo_.clear();
 
-    motionMgr->DfxGetSendCmdInfo(0x0123, 0);
-    EXPECT_TRUE(motionMgr->sendCmdInfo_.empty());
+    // Pre-populate one record via the non-zero result path.
+    motionMgr->DfxGetSendCmdInfo(0x0123, 1);
+    ASSERT_EQ(motionMgr->sendCmdInfo_.size(), 1u);
+
+    // result == 0 must not append another record nor overwrite the existing one.
+    motionMgr->DfxGetSendCmdInfo(0x0456, 0);
+    ASSERT_EQ(motionMgr->sendCmdInfo_.size(), 1u);
+    EXPECT_EQ(motionMgr->sendCmdInfo_[0].cmdWord, 0x0123u);
+    EXPECT_EQ(motionMgr->sendCmdInfo_[0].errorCode, 1u);
 }
 
 /**
@@ -1460,7 +1494,13 @@ HWTEST_F(MotionManagerThreeTest, SetMechTkEnableNoTarget_002, TestSize.Level1)
 
     motionMgr->SetMechTkEnableNoTarget();
 
+    // Wrong device type must not set the flag.
     EXPECT_FALSE(motionMgr->isFirstConnectWheelBase_);
+
+    // Contrast: once the device type condition is satisfied, the flag is set.
+    motionMgr->deviceBaseInfo_.devType = static_cast<uint8_t>(MechType::WHEEL_BASE);
+    motionMgr->SetMechTkEnableNoTarget();
+    EXPECT_TRUE(motionMgr->isFirstConnectWheelBase_);
 }
 
 /**
@@ -1479,7 +1519,13 @@ HWTEST_F(MotionManagerThreeTest, SetMechTkEnableNoTarget_003, TestSize.Level1)
 
     motionMgr->SetMechTkEnableNoTarget();
 
+    // isFirstConnect_ == false must not set the flag.
     EXPECT_FALSE(motionMgr->isFirstConnectWheelBase_);
+
+    // Contrast: satisfying the first-connect condition sets the flag.
+    motionMgr->isFirstConnect_ = true;
+    motionMgr->SetMechTkEnableNoTarget();
+    EXPECT_TRUE(motionMgr->isFirstConnectWheelBase_);
 }
 
 /**
@@ -1498,7 +1544,13 @@ HWTEST_F(MotionManagerThreeTest, SetMechTkEnableNoTarget_004, TestSize.Level1)
 
     motionMgr->SetMechTkEnableNoTarget();
 
+    // Already ATTACHED must not set the flag.
     EXPECT_FALSE(motionMgr->isFirstConnectWheelBase_);
+
+    // Contrast: with the same inputs but DETACHED, the flag is set.
+    g_mockMechState = AttachmentStateMap::DETACHED;
+    motionMgr->SetMechTkEnableNoTarget();
+    EXPECT_TRUE(motionMgr->isFirstConnectWheelBase_);
 }
 
 /**
@@ -1650,13 +1702,22 @@ HWTEST_F(MotionManagerThreeTest, HandleDoActionResponse_NotFound_001, TestSize.L
     auto motionMgr = CreateMotionManagerForBranch();
     motionMgr->seqCallbacks_.clear();
 
+    // Pre-populate a different taskId as a sentinel.
+    uint32_t tokenId = 100;
+    std::string napiCmdId = "sentinelCmdId";
+    MechNapiCommandCallbackInfo cbInfo(tokenId, napiCmdId);
+    motionMgr->seqCallbacks_.insert({5, cbInfo});
+
     auto cmd = std::make_shared<SetMechMotionControlCmd>(ControlCommand::HORIZONTALLY_SWITCH);
     cmd->result_ = 0;
 
     // taskId 99 does not exist in seqCallbacks_
     motionMgr->HandleDoActionResponse(99, ActionType::LANDSCAPE_PORTRAIT_SWITCH, cmd);
 
-    EXPECT_TRUE(motionMgr->seqCallbacks_.empty());
+    // Not-found branch must not erase any existing callback.
+    ASSERT_EQ(motionMgr->seqCallbacks_.size(), 1u);
+    EXPECT_NE(motionMgr->seqCallbacks_.find(5), motionMgr->seqCallbacks_.end());
+    EXPECT_EQ(motionMgr->seqCallbacks_.find(99), motionMgr->seqCallbacks_.end());
 }
 
 /**
@@ -1938,15 +1999,16 @@ HWTEST_F(MotionManagerThreeTest, CreateDoActionTimeoutCallback_001, TestSize.Lev
     motionMgr->eventHandler_ = std::make_shared<AppExecFwk::EventHandler>(runner);
     runner->Run();
 
-    // Post the timeout callback with the default RESPONSE_TIMEOUT (300000ms) — it won't fire
-    // during the test, so we remove it and post a sentinel to verify the handler is alive.
+    // Post the timeout callback with the default RESPONSE_TIMEOUT (300000ms).
     motionMgr->CreateDoActionTimeoutCallback(taskId, true);
 
-    // Remove the long-delayed timeout task so it doesn't fire during cleanup.
     std::string taskName = "MotionManager_EventHandler" + std::to_string(taskId);
-    motionMgr->eventHandler_->RemoveTask(taskName);
-
-    // Sentinel: immediately verify seqCallbacks_ still has the entry (timeout not fired).
+    // Side effect: the named delayed timeout task was actually posted; RemoveTaskWithRet
+    // returns 0 only when a matching task exists in the queue.
+    EXPECT_EQ(motionMgr->eventHandler_->RemoveTaskWithRet(taskName), 0);
+    // A second removal must fail, proving the first removal took effect.
+    EXPECT_NE(motionMgr->eventHandler_->RemoveTaskWithRet(taskName), 0);
+    // The timeout has not fired, so the pending callback entry is still present.
     EXPECT_EQ(motionMgr->seqCallbacks_.size(), 1u);
 
     runner->Stop();
@@ -1965,8 +2027,7 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_NewForeground_001, Test
 
     AppExecFwk::AppStateData appStateData;
     appStateData.bundleName = "com.test.app1";
-    // APP_STATE_FOREGROUND
-    appStateData.state = 2;
+    appStateData.state = 2; // APP_STATE_FOREGROUND (2)
 
     motionMgr->UpdateAppForegroundInfo(appStateData);
 
@@ -1986,14 +2047,31 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_NewBackground_001, Test
     auto motionMgr = CreateMotionManagerForBranch();
     motionMgr->appForegroundInfos_.clear();
 
+    // Pre-populate an unrelated app so "not inserted" is observable.
+    AppExecFwk::AppStateData existingData;
+    existingData.bundleName = "com.test.app1";
+    existingData.state = 2; // APP_STATE_FOREGROUND
+    motionMgr->UpdateAppForegroundInfo(existingData);
+    ASSERT_EQ(motionMgr->appForegroundInfos_.size(), 1u);
+
     AppExecFwk::AppStateData appStateData;
     appStateData.bundleName = "com.test.app2";
-    // APP_STATE_BACKGROUND
-    appStateData.state = 4;
+    appStateData.state = 4; // APP_STATE_BACKGROUND (4)
 
     motionMgr->UpdateAppForegroundInfo(appStateData);
 
-    EXPECT_TRUE(motionMgr->appForegroundInfos_.empty());
+    // New background app must not be inserted; the existing record is untouched.
+    ASSERT_EQ(motionMgr->appForegroundInfos_.size(), 1u);
+    auto newAppIt = std::find_if(motionMgr->appForegroundInfos_.begin(),
+        motionMgr->appForegroundInfos_.end(), [](const AppForegroundInfo &info) {
+            return info.bundleName == "com.test.app2";
+        });
+    EXPECT_EQ(newAppIt, motionMgr->appForegroundInfos_.end());
+
+    // Contrast: a new foreground app is inserted.
+    appStateData.state = 2; // APP_STATE_FOREGROUND
+    motionMgr->UpdateAppForegroundInfo(appStateData);
+    EXPECT_EQ(motionMgr->appForegroundInfos_.size(), 2u);
 }
 
 /**
@@ -2155,14 +2233,31 @@ HWTEST_F(MotionManagerThreeTest, OnAppStateChanged_SceneboardSkip_001, TestSize.
 
     auto listener = new AbilityStateListener(motionMgr);
 
+    // Normal app foreground is recorded, providing an observable baseline.
+    AppExecFwk::AppStateData normalData;
+    normalData.bundleName = "com.test.app1";
+    // APP_STATE_FOREGROUND
+    normalData.state = 2;
+    listener->OnAppStateChanged(normalData);
+    ASSERT_EQ(motionMgr->appForegroundInfos_.size(), 1u);
+
+    // Sceneboard event must be skipped and must not add an entry.
     AppExecFwk::AppStateData appStateData;
     appStateData.bundleName = "com.ohos.sceneboard"; // SCENEBOARD_BUNDLE_NAME
-    // APP_STATE_FOREGROUND
     appStateData.state = 2;
-
     listener->OnAppStateChanged(appStateData);
 
-    EXPECT_TRUE(motionMgr->appForegroundInfos_.empty());
+    ASSERT_EQ(motionMgr->appForegroundInfos_.size(), 1u);
+    auto sceneIt = std::find_if(motionMgr->appForegroundInfos_.begin(),
+        motionMgr->appForegroundInfos_.end(), [](const AppForegroundInfo &info) {
+            return info.bundleName == "com.ohos.sceneboard";
+        });
+    EXPECT_EQ(sceneIt, motionMgr->appForegroundInfos_.end());
+
+    // Contrast: another normal app is recorded.
+    normalData.bundleName = "com.test.app2";
+    listener->OnAppStateChanged(normalData);
+    EXPECT_EQ(motionMgr->appForegroundInfos_.size(), 2u);
 }
 
 /**
@@ -2191,7 +2286,7 @@ HWTEST_F(MotionManagerThreeTest, OnAppStateChanged_Normal_001, TestSize.Level1)
 /**
  * @tc.name  : OnAbilityStateChanged_DeviceConnectBackground_001
  * @tc.number: OnAbilityStateChanged_DeviceConnectBackground_001
- * @tc.desc  : Test OnAbilityStateChanged with DEVICE_CONNECT_ABILITY_NAME + AILIFESVC_BUNDLE_NAME +
+ * @tc.desc  : Test OnAbilityStateChanged with DEVICE_CONNECT_ABILITY_NAME
  *             BACKGROUND state triggers StartFirstConnectWindow (which returns non-ERR_OK in test env,
  *             causing ConnectAbility fallback).
  */
@@ -2200,21 +2295,24 @@ HWTEST_F(MotionManagerThreeTest, OnAbilityStateChanged_DeviceConnectBackground_0
     auto motionMgr = CreateMotionManagerForBranch();
     auto listener = new AbilityStateListener(motionMgr);
 
-    // Precondition: isFirstConnectedAbilityForground is false. The DEVICE_CONNECT ability
-    // branch does not modify this flag (only the FIRST_CONNECT_ABILITY_NAME branch does).
-    motionMgr->isFirstConnectedAbilityForground = false;
+    // Use a non-default sentinel: the FIRST_CONNECT background branch below is able to
+    // reset this flag, so keeping it true proves the DEVICE_CONNECT branch left it intact.
+    motionMgr->isFirstConnectedAbilityForground = true;
 
     AppExecFwk::AbilityStateData abilityStateData;
-    abilityStateData.bundleName = "com.example.hmos.ailifesvc"; // AILIFESVC_BUNDLE_NAME
     abilityStateData.abilityName = "OneHopDeviceAbility"; // DEVICE_CONNECT_ABILITY_NAME
     abilityStateData.abilityState = 4; // ABILITY_STATE_BACKGROUND
 
     // This calls StartFirstConnectWindow then may fall back to ConnectAbility.
-    // Neither path modifies isFirstConnectedAbilityForground for the DEVICE_CONNECT branch.
     listener->OnAbilityStateChanged(abilityStateData);
+    EXPECT_TRUE(motionMgr->isFirstConnectedAbilityForground);
 
-    // Verify the DEVICE_CONNECT branch did not change isFirstConnectedAbilityForground
-    // (only the FIRST_CONNECT_ABILITY_NAME branch sets this flag).
+    // Contrast: the first-connect ability background branch does reset the flag.
+    AppExecFwk::AbilityStateData firstConnectData;
+    firstConnectData.bundleName = "com.ohos.mechbodyui";
+    firstConnectData.abilityName = "MechFirstConnectAbility";
+    firstConnectData.abilityState = 4; // ABILITY_STATE_BACKGROUND
+    listener->OnAbilityStateChanged(firstConnectData);
     EXPECT_FALSE(motionMgr->isFirstConnectedAbilityForground);
 }
 
