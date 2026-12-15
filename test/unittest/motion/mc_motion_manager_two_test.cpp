@@ -397,7 +397,18 @@ HWTEST_F(MotionManagerTwoTest, ProcessPhoneOffForegroundCheck_006, TestSize.Leve
     appData2.extensionType = AppExecFwk::ExtensionAbilityType::SERVICE;
     list.push_back(appData2);
 
-    EXPECT_TRUE(motionMgr->IsAiDispatchServiceInForeground(list));
+    EXPECT_EQ(motionMgr->IsAiDispatchServiceInForeground(list), true);
+
+    // Reverse control: same focused app list without the AI dispatch service must not match.
+    std::vector<AppExecFwk::AppStateData> nonAiList;
+    nonAiList.push_back(appData1);
+    EXPECT_EQ(motionMgr->IsAiDispatchServiceInForeground(nonAiList), false);
+
+    // Reverse control: an unfocused AI dispatch service must not match.
+    appData2.isFocused = false;
+    std::vector<AppExecFwk::AppStateData> unfocusedAiList;
+    unfocusedAiList.push_back(appData2);
+    EXPECT_EQ(motionMgr->IsAiDispatchServiceInForeground(unfocusedAiList), false);
 }
 
 /**
@@ -491,7 +502,18 @@ HWTEST_F(MotionManagerTwoTest, IsAiDispatchServiceInForeground_002, TestSize.Lev
     appData.extensionType = AppExecFwk::ExtensionAbilityType::SERVICE;
     list.push_back(appData);
 
-    EXPECT_TRUE(motionMgr->IsAiDispatchServiceInForeground(list));
+    EXPECT_EQ(motionMgr->IsAiDispatchServiceInForeground(list), true);
+
+    // Reverse control: the AI dispatch service must be focused.
+    appData.isFocused = false;
+    list[0] = appData;
+    EXPECT_EQ(motionMgr->IsAiDispatchServiceInForeground(list), false);
+
+    // Reverse control: a focused non-AI bundle must not match.
+    appData.bundleName = "com.example.app";
+    appData.isFocused = true;
+    list[0] = appData;
+    EXPECT_EQ(motionMgr->IsAiDispatchServiceInForeground(list), false);
 }
 
 /**
@@ -507,7 +529,23 @@ HWTEST_F(MotionManagerTwoTest, IsDesktopScene_001, TestSize.Level1)
     motionMgr->RegisterEventListener();
 
     std::vector<AppExecFwk::AppStateData> list;
-    EXPECT_TRUE(motionMgr->IsDesktopScene(list));
+    EXPECT_EQ(motionMgr->IsDesktopScene(list), true);
+
+    // Reverse control: a focused non-UIExtension app means the scene is not desktop.
+    AppExecFwk::AppStateData appData;
+    appData.bundleName = "com.example.app";
+    appData.isFocused = true;
+    appData.extensionType = AppExecFwk::ExtensionAbilityType::SERVICE;
+    list.push_back(appData);
+    EXPECT_EQ(motionMgr->IsDesktopScene(list), false);
+
+    // Reverse control: a list containing only UI extensions is still a desktop scene.
+    list.clear();
+    appData.bundleName = "com.example.uiext";
+    appData.isFocused = true;
+    appData.extensionType = AppExecFwk::ExtensionAbilityType::UI;
+    list.push_back(appData);
+    EXPECT_EQ(motionMgr->IsDesktopScene(list), true);
 }
 
 /**
@@ -529,7 +567,15 @@ HWTEST_F(MotionManagerTwoTest, IsDesktopScene_002, TestSize.Level1)
     appData.extensionType = AppExecFwk::ExtensionAbilityType::UI;
     list.push_back(appData);
 
-    EXPECT_TRUE(motionMgr->IsDesktopScene(list));
+    EXPECT_EQ(motionMgr->IsDesktopScene(list), true);
+
+    // Reverse control: a focused non-UIExtension app breaks the desktop scene.
+    AppExecFwk::AppStateData otherApp;
+    otherApp.bundleName = "com.example.app";
+    otherApp.isFocused = true;
+    otherApp.extensionType = AppExecFwk::ExtensionAbilityType::SERVICE;
+    list.push_back(otherApp);
+    EXPECT_EQ(motionMgr->IsDesktopScene(list), false);
 }
 
 /**
@@ -2400,8 +2446,8 @@ HWTEST_F(MotionManagerTwoTest, HandelRotateSpeedParam_003, TestSize.Level1)
     motionMgr->deviceStatus_->rotationLimitWithOffset.negMax.pitch = -1.0f;
     motionMgr->deviceStatus_->rotationLimitWithOffset.posMax.pitch = 1.0f;
 
-    // Record status before call
-    auto statusBefore = motionMgr->status_;
+    // Start from a clean, deterministic limit state.
+    motionMgr->status_ = RotationAxesStatus{};
 
     std::shared_ptr<RotateBySpeedParam> rotateBySpeedParam = std::make_shared<RotateBySpeedParam>();
     rotateBySpeedParam->speed.yawSpeed = 10.0f;
@@ -2412,8 +2458,11 @@ HWTEST_F(MotionManagerTwoTest, HandelRotateSpeedParam_003, TestSize.Level1)
 
     motionMgr->HandelRotateSpeedParam(rotateBySpeedParam, willLimitChange);
 
-    // SUT modifies status_ via CheckYawSpeed/CheckRollSpeed/CheckPitchSpeed, not willLimitChange
-    EXPECT_NE(motionMgr->status_.yawLimited, statusBefore.yawLimited);
+    // All three axes exceed their configured limits and are driven by positive speeds,
+    // so the SUT must set each axis to the positive-limited state.
+    EXPECT_EQ(motionMgr->status_.yawLimited, RotationAxisLimited::POS_LIMITED);
+    EXPECT_EQ(motionMgr->status_.rollLimited, RotationAxisLimited::POS_LIMITED);
+    EXPECT_EQ(motionMgr->status_.pitchLimited, RotationAxisLimited::POS_LIMITED);
 }
 
 /**
@@ -2439,8 +2488,8 @@ HWTEST_F(MotionManagerTwoTest, HandelRotateSpeedParam_004, TestSize.Level1)
     motionMgr->deviceStatus_->rotationLimitWithOffset.negMax.pitch = -0.5f;
     motionMgr->deviceStatus_->rotationLimitWithOffset.posMax.pitch = 0.5f;
 
-    // Record status before call
-    auto statusBefore = motionMgr->status_;
+    // Start from a clean, deterministic limit state.
+    motionMgr->status_ = RotationAxesStatus{};
 
     std::shared_ptr<RotateBySpeedParam> rotateBySpeedParam = std::make_shared<RotateBySpeedParam>();
     // Set high speed and duration to trigger limit state change
@@ -2452,11 +2501,11 @@ HWTEST_F(MotionManagerTwoTest, HandelRotateSpeedParam_004, TestSize.Level1)
     bool willLimitChange = false;
     motionMgr->HandelRotateSpeedParam(rotateBySpeedParam, willLimitChange);
 
-    // SUT modifies status_ via CheckYawSpeed/CheckRollSpeed/CheckPitchSpeed, not willLimitChange
-    // With restrictive limits and high speed/duration, results exceed limits and change status_
-    EXPECT_NE(motionMgr->status_.yawLimited, statusBefore.yawLimited);
-    EXPECT_NE(motionMgr->status_.rollLimited, statusBefore.rollLimited);
-    EXPECT_NE(motionMgr->status_.pitchLimited, statusBefore.pitchLimited);
+    // With restrictive limits and high positive speeds, the SUT must set every axis
+    // to the positive-limited state.
+    EXPECT_EQ(motionMgr->status_.yawLimited, RotationAxisLimited::POS_LIMITED);
+    EXPECT_EQ(motionMgr->status_.rollLimited, RotationAxisLimited::POS_LIMITED);
+    EXPECT_EQ(motionMgr->status_.pitchLimited, RotationAxisLimited::POS_LIMITED);
 }
 
 /**
@@ -2948,7 +2997,10 @@ HWTEST_F(MotionManagerTwoTest, isNeedSendTrackingData_001, TestSize.Level1)
     motionMgr->RegisterEventListener();
 
     // GREET_MODE should return true (need to send tracking data)
-    EXPECT_TRUE(motionMgr->isNeedSendTrackingData(ActionType::GREET_MODE));
+    EXPECT_EQ(motionMgr->isNeedSendTrackingData(ActionType::GREET_MODE), true);
+
+    // Reverse control: other action types must not request tracking data.
+    EXPECT_EQ(motionMgr->isNeedSendTrackingData(ActionType::NOD), false);
 }
 
 /**
