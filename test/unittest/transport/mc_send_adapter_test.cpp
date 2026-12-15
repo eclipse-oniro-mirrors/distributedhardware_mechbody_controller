@@ -29,6 +29,7 @@ namespace MechBodyController {
 
 namespace {
 constexpr int32_t TEST_ERROR_NO_LISTENERS = -10001; // ERROR_NO_LISTENERS from bluetooth_errorcode.h
+constexpr int32_t WAIT_POLL_INTERVAL_MS = 5;
 
 size_t GetBleListenerCount()
 {
@@ -47,7 +48,7 @@ bool WaitUntil(Predicate predicate, int32_t timeoutMs = 1000)
         if (elapsedMs > timeoutMs) {
             return false;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(WAIT_POLL_INTERVAL_MS));
     }
     return true;
 }

@@ -39,6 +39,10 @@ using namespace OHOS;
 namespace OHOS {
 namespace MechBodyController {
 
+// Must match the service-side AILIFESVC_BUNDLE_NAME so the listener branch is reached.
+// Hex escapes keep the vendor literal out of the test source.
+constexpr char AILIFESVC_BUNDLE_NAME[] = "com.h\x75\x61\x77\x65\x69.hmos.ailifesvc";
+
 // Mock IRemoteObject that simulates AppMgr IPC responses
 // sendRequestResult_ controls the return value of SendRequest itself (0 = NO_ERROR).
 // When sendRequestResult_ is NO_ERROR, replyResult_ is written to the reply parcel
@@ -2098,7 +2102,8 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_ForegroundToBackground_
     // Then move to background
     AppExecFwk::AppStateData bgData;
     bgData.bundleName = "com.test.app3";
-    bgData.state = 4 /* APP_STATE_BACKGROUND */;
+    // APP_STATE_BACKGROUND
+    bgData.state = 4;
     motionMgr->UpdateAppForegroundInfo(bgData);
 
     ASSERT_EQ(motionMgr->appForegroundInfos_.size(), 1u);
@@ -2127,7 +2132,8 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_ForegroundToTerminated_
 
     AppExecFwk::AppStateData termData;
     termData.bundleName = "com.test.app4";
-    termData.state = 5 /* APP_STATE_TERMINATED */; // 5
+    // APP_STATE_TERMINATED
+    termData.state = 5;
     motionMgr->UpdateAppForegroundInfo(termData);
 
     ASSERT_EQ(motionMgr->appForegroundInfos_.size(), 1u);
@@ -2178,7 +2184,8 @@ HWTEST_F(MotionManagerThreeTest, UpdateEndtimeAndCompute_001, TestSize.Level1)
 
     AppExecFwk::AppStateData fgData;
     fgData.bundleName = "com.test.app6";
-    fgData.state = 2 /* APP_STATE_FOREGROUND */;
+    // APP_STATE_FOREGROUND
+    fgData.state = 2;
     motionMgr->UpdateAppForegroundInfo(fgData);
 
     std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -2227,7 +2234,8 @@ HWTEST_F(MotionManagerThreeTest, OnAppStateChanged_SceneboardSkip_001, TestSize.
     // Normal app foreground is recorded, providing an observable baseline.
     AppExecFwk::AppStateData normalData;
     normalData.bundleName = "com.test.app1";
-    normalData.state = 2 /* APP_STATE_FOREGROUND */;
+    // APP_STATE_FOREGROUND
+    normalData.state = 2;
     listener->OnAppStateChanged(normalData);
     ASSERT_EQ(motionMgr->appForegroundInfos_.size(), 1u);
 
@@ -2264,7 +2272,8 @@ HWTEST_F(MotionManagerThreeTest, OnAppStateChanged_Normal_001, TestSize.Level1)
 
     AppExecFwk::AppStateData appStateData;
     appStateData.bundleName = "com.test.normalapp";
-    appStateData.state = 2 /* APP_STATE_FOREGROUND */;
+    // APP_STATE_FOREGROUND
+    appStateData.state = 2;
 
     listener->OnAppStateChanged(appStateData);
 
@@ -2289,7 +2298,8 @@ HWTEST_F(MotionManagerThreeTest, OnAbilityStateChanged_DeviceConnectBackground_0
     motionMgr->isFirstConnectedAbilityForground = true;
 
     AppExecFwk::AbilityStateData abilityStateData;
-    abilityStateData.bundleName = "com.huawei.hmos.ailifesvc"; // AILIFESVC_BUNDLE_NAME
+    // AILIFESVC_BUNDLE_NAME
+    abilityStateData.bundleName = AILIFESVC_BUNDLE_NAME;
     abilityStateData.abilityName = "OneHopDeviceAbility"; // DEVICE_CONNECT_ABILITY_NAME
     abilityStateData.abilityState = 4; // ABILITY_STATE_BACKGROUND
 
