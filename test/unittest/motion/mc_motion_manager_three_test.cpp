@@ -2031,7 +2031,7 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_NewForeground_001, Test
 
     AppExecFwk::AppStateData appStateData;
     appStateData.bundleName = "com.test.app1";
-    appStateData.state = 2; // 2 /* APP_STATE_FOREGROUND */
+    appStateData.state = 2; // APP_STATE_FOREGROUND (2)
 
     motionMgr->UpdateAppForegroundInfo(appStateData);
 
@@ -2060,7 +2060,7 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_NewBackground_001, Test
 
     AppExecFwk::AppStateData appStateData;
     appStateData.bundleName = "com.test.app2";
-    appStateData.state = 4; // 4 /* APP_STATE_BACKGROUND */
+    appStateData.state = 4; // APP_STATE_BACKGROUND (4)
 
     motionMgr->UpdateAppForegroundInfo(appStateData);
 
@@ -2092,7 +2092,8 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_ForegroundToBackground_
     // First bring app to foreground
     AppExecFwk::AppStateData fgData;
     fgData.bundleName = "com.test.app3";
-    fgData.state = 2 /* APP_STATE_FOREGROUND */;
+    // APP_STATE_FOREGROUND
+    fgData.state = 2;
     motionMgr->UpdateAppForegroundInfo(fgData);
     ASSERT_EQ(motionMgr->appForegroundInfos_.size(), 1u);
 
@@ -2108,7 +2109,8 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_ForegroundToBackground_
 
     ASSERT_EQ(motionMgr->appForegroundInfos_.size(), 1u);
     auto it = motionMgr->appForegroundInfos_.begin();
-    EXPECT_EQ(it->state, 4 /* APP_STATE_BACKGROUND */);
+    // APP_STATE_BACKGROUND
+    EXPECT_EQ(it->state, 4);
     EXPECT_GT(it->duration, 0u);
 }
 
@@ -2125,7 +2127,8 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_ForegroundToTerminated_
 
     AppExecFwk::AppStateData fgData;
     fgData.bundleName = "com.test.app4";
-    fgData.state = 2 /* APP_STATE_FOREGROUND */;
+    // APP_STATE_FOREGROUND
+    fgData.state = 2;
     motionMgr->UpdateAppForegroundInfo(fgData);
 
     std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -2138,7 +2141,8 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_ForegroundToTerminated_
 
     ASSERT_EQ(motionMgr->appForegroundInfos_.size(), 1u);
     auto it = motionMgr->appForegroundInfos_.begin();
-    EXPECT_EQ(it->state, 5 /* APP_STATE_TERMINATED */);
+    // APP_STATE_TERMINATED
+    EXPECT_EQ(it->state, 5);
     EXPECT_GT(it->duration, 0u);
 }
 
@@ -2155,6 +2159,7 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_ForegroundToForeground_
 
     AppExecFwk::AppStateData fgData;
     fgData.bundleName = "com.test.app5";
+    // APP_STATE_FOREGROUND
     fgData.state = 2;
     motionMgr->UpdateAppForegroundInfo(fgData);
     auto firstStartTime = motionMgr->appForegroundInfos_.begin()->startTime;
@@ -2165,6 +2170,7 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_ForegroundToForeground_
     motionMgr->UpdateAppForegroundInfo(fgData);
 
     auto it = motionMgr->appForegroundInfos_.begin();
+    // APP_STATE_FOREGROUND
     EXPECT_EQ(it->state, 2);
     EXPECT_EQ(it->startTime, firstStartTime);
 }
