@@ -2155,7 +2155,7 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_ForegroundToForeground_
 
     AppExecFwk::AppStateData fgData;
     fgData.bundleName = "com.test.app5";
-    fgData.state = 2 /* APP_STATE_FOREGROUND */;
+    fgData.state = 2;
     motionMgr->UpdateAppForegroundInfo(fgData);
     auto firstStartTime = motionMgr->appForegroundInfos_.begin()->startTime;
 
@@ -2165,7 +2165,7 @@ HWTEST_F(MotionManagerThreeTest, UpdateAppForegroundInfo_ForegroundToForeground_
     motionMgr->UpdateAppForegroundInfo(fgData);
 
     auto it = motionMgr->appForegroundInfos_.begin();
-    EXPECT_EQ(it->state, 2 /* APP_STATE_FOREGROUND */);
+    EXPECT_EQ(it->state, 2);
     EXPECT_EQ(it->startTime, firstStartTime);
 }
 
@@ -2242,7 +2242,7 @@ HWTEST_F(MotionManagerThreeTest, OnAppStateChanged_SceneboardSkip_001, TestSize.
     // Sceneboard event must be skipped and must not add an entry.
     AppExecFwk::AppStateData appStateData;
     appStateData.bundleName = "com.ohos.sceneboard"; // SCENEBOARD_BUNDLE_NAME
-    appStateData.state = 2 /* APP_STATE_FOREGROUND */;
+    appStateData.state = 2;
     listener->OnAppStateChanged(appStateData);
 
     ASSERT_EQ(motionMgr->appForegroundInfos_.size(), 1u);
