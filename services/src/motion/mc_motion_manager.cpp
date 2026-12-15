@@ -59,6 +59,7 @@ constexpr float NO_LIMIT_MAX = 3.1415927f;
 constexpr float NO_LIMIT_MIN = -3.1415926f;
 constexpr int TASK_COMPLETED = 2;
 constexpr int32_t RESPONSE_TIMEOUT = 300000;
+constexpr int32_t EVENT_HANDLER_INIT_TIMEOUT_SECONDS = 3;
 constexpr float CENTER_ANGLE_TOLERANCE = 0.05f;
 constexpr int32_t CENTER_MONITOR_INTERVAL = 200;
 constexpr int32_t CENTER_MAX_WAIT_INTERVAL = 15000;
@@ -825,7 +826,12 @@ void MotionManager::MechExecutionResultNotify(const std::shared_ptr<RegisterMech
             eventHandler_->RemoveTask(taskName);
         }
         if (callbackInfo.willLimitChange) {
-            MechBodyControllerService::GetInstance().OnRotationAxesStatusChange(mechId_, status_);
+            RotationAxesStatus currentStatus;
+            {
+                std::lock_guard<std::mutex> statusLock(statusMutex_);
+                currentStatus = status_;
+            }
+            MechBodyControllerService::GetInstance().OnRotationAxesStatusChange(mechId_, currentStatus);
         }
         if (IsLimited()) {
             HILOGI("Task is limit.");
@@ -946,11 +952,25 @@ uint8_t MotionManager::CreateResponseTaskId()
     if (lastTaskId_ >= UINT8_MAX) {
         HILOGE("the taskId is full, reorder the taskId.");
         lastTaskId_ = 0;
-        return 0;
+        std::unique_lock<std::mutex> lock(seqCallbackMutex_);
+        if (seqCallbacks_.find(0) == seqCallbacks_.end()) {
+            return 0;
+        }
     }
-    uint8_t taskId = ++lastTaskId_;
-    HILOGI("end, new taskId is %{public}d", taskId);
-    return taskId;
+    // Skip ids still present in seqCallbacks_ so uint8 wrap-around never
+    // collides with an in-flight callback entry.
+    for (uint32_t probe = 0; probe <= UINT8_MAX; ++probe) {
+        uint8_t taskId = ++lastTaskId_;
+        std::unique_lock<std::mutex> lock(seqCallbackMutex_);
+        if (seqCallbacks_.find(taskId) == seqCallbacks_.end()) {
+            HILOGI("end, new taskId is %{public}d", taskId);
+            return taskId;
+        }
+    }
+    // All 256 ids are in use (unreachable in practice: entries are bounded by
+    // duration + RESPONSE_TIMEOUT). Keep the historical wrap-around fallback.
+    HILOGW("all response taskIds are in use, wrap around.");
+    return ++lastTaskId_;
 }
 
 uint16_t MotionManager::CreateRotateTaskId()
@@ -1157,6 +1177,42 @@ int32_t MotionManager::Init()
         return MECH_CONNECT_FAILED;
     }
 
+    int32_t protocolInitResult = InitDeviceProtocolInfo();
+    if (protocolInitResult != ERR_OK) {
+        return protocolInitResult;
+    }
+    factory.SetFactoryDevType(deviceBaseInfo_.devType);
+    GetMechLimitInfo();
+    if (protocolVer_ == 0x01) {
+        auto hidCmd = factory.CreateSetMechHidPreemptiveCmd(false);
+        CHECK_POINTER_RETURN_VALUE(hidCmd, MECH_CONNECT_FAILED, "hidCmd is empty.");
+        sendAdapter_->SendCommand(hidCmd, CMD_SEND_INTERVAL);
+    }
+
+    SetMechTkEnableNoTarget();
+
+    PerformPresetAction(PresetAction::NOD, CMD_SEND_INTERVAL * BIT_OFFSET_3);
+    eventThread_ = std::thread(&MotionManager::StartEvent, this);
+    std::unique_lock<std::mutex> lock(eventMutex_);
+    bool eventHandlerReady = eventCon_.wait_for(lock, std::chrono::seconds(EVENT_HANDLER_INIT_TIMEOUT_SECONDS),
+        [this] {
+            return eventHandler_ != nullptr;
+        });
+    if (!eventHandlerReady) {
+        HILOGE("eventHandler_ init timeout, StartEvent may have failed.");
+        return MECH_CONNECT_FAILED;
+    }
+
+    startTrackingChecker_ = true;
+    trackingCheckerThread_ = std::make_unique<std::thread>(&MotionManager::TrackingChecker, this);
+    InitDfxInfo();
+    GetDfxDeviceTypeInfo();
+    HILOGI("MotionManager Init end.");
+    return ERR_OK;
+}
+
+int32_t MotionManager::InitDeviceProtocolInfo()
+{
     factory.SetFactoryProtocolVer(protocolVer_);
     if (protocolVer_ == 0x01) {
         GetMechRealName();
@@ -1180,28 +1236,6 @@ int32_t MotionManager::Init()
     } else {
         HILOGW("Unknown protocol version: %{public}d", protocolVer_);
     }
-    factory.SetFactoryDevType(deviceBaseInfo_.devType);
-    GetMechLimitInfo();
-    if (protocolVer_ == 0x01) {
-        auto hidCmd = factory.CreateSetMechHidPreemptiveCmd(false);
-        CHECK_POINTER_RETURN_VALUE(hidCmd, MECH_CONNECT_FAILED, "hidCmd is empty.");
-        sendAdapter_->SendCommand(hidCmd, CMD_SEND_INTERVAL);
-    }
-
-    SetMechTkEnableNoTarget();
-
-    PerformPresetAction(PresetAction::NOD, CMD_SEND_INTERVAL * BIT_OFFSET_3);
-    eventThread_ = std::thread(&MotionManager::StartEvent, this);
-    std::unique_lock<std::mutex> lock(eventMutex_);
-    eventCon_.wait(lock, [this] {
-        return eventHandler_ != nullptr;
-    });
-
-    startTrackingChecker_ = true;
-    trackingCheckerThread_ = std::make_unique<std::thread>(&MotionManager::TrackingChecker, this);
-    InitDfxInfo();
-    GetDfxDeviceTypeInfo();
-    HILOGI("MotionManager Init end.");
     return ERR_OK;
 }
 
@@ -1381,20 +1415,32 @@ void MotionManager::GetDeviceStateInfo()
     HILOGI("start");
     std::shared_ptr<NormalGetMechStateInfoCmd> stateInfoCmd = factory.CreateGetMechStateInfoCmd();
     CHECK_POINTER_RETURN(stateInfoCmd, "stateInfoCmd is empty.");
-    auto stateInfoCallback = [this, stateInfoCmd]() {
+    auto stateInfoCallback = [weakThis = std::weak_ptr<MotionManager>(shared_from_this()), stateInfoCmd]() {
+        auto sharedThis = weakThis.lock();
+        if (!sharedThis) {
+            return;
+        }
         DeviceStateInfo info = stateInfoCmd->GetParams();
-        deviceStatus_->stateInfo.isPhoneOn = info.attached;
-        if (MechConnectManager::GetInstance().GetMechState(mechId_) !=
+        {
+            std::lock_guard<std::mutex> lock(sharedThis->deviceStatusMutex_);
+            sharedThis->deviceStatus_->stateInfo.isPhoneOn = info.attached;
+        }
+        if (MechConnectManager::GetInstance().GetMechState(sharedThis->mechId_) !=
             static_cast<AttachmentStateMap>(info.attached)) {
-            HandleMechPlacementChange(info.attached);
+            sharedThis->HandleMechPlacementChange(info.attached);
         }
         HILOGI("device callback deviceStateInfo_ ok");
         };
 
-    auto stateInfoTimeoutCallback = [this, stateInfoCmd, stateInfoCallback]() {
+    auto stateInfoTimeoutCallback = [weakThis = std::weak_ptr<MotionManager>(shared_from_this()), stateInfoCmd,
+        stateInfoCallback]() {
+        auto sharedThis = weakThis.lock();
+        if (!sharedThis) {
+            return;
+        }
         stateInfoCmd->SetResponseCallback(stateInfoCallback);
-        CHECK_POINTER_RETURN(sendAdapter_, "sendAdapter_");
-        sendAdapter_->SendCommand(stateInfoCmd);
+        CHECK_POINTER_RETURN(sharedThis->sendAdapter_, "sendAdapter_");
+        sharedThis->sendAdapter_->SendCommand(stateInfoCmd);
         };
 
     stateInfoCmd->SetResponseCallback(stateInfoCallback);
@@ -1435,8 +1481,16 @@ void MotionManager::GetWheelCapabilityInfo()
     std::shared_ptr<WheelGetMechCapabilityInfoCmd> wheelCapabilityInfoCmd =
         factory.CreateWheelGetMechCapabilityInfoCmd();
     CHECK_POINTER_RETURN(wheelCapabilityInfoCmd, "wheelCapabilityInfoCmd is empty.");
-    auto wheelCapabilityInfoCallback = [this, wheelCapabilityInfoCmd]() {
-        wheelCapabilityInfo_ = wheelCapabilityInfoCmd->GetParams();
+    auto wheelCapabilityInfoCallback = [weakThis = std::weak_ptr<MotionManager>(shared_from_this()),
+        wheelCapabilityInfoCmd]() {
+        auto sharedThis = weakThis.lock();
+        if (!sharedThis) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(sharedThis->wheelCapabilityInfoMutex_);
+            sharedThis->wheelCapabilityInfo_ = wheelCapabilityInfoCmd->GetParams();
+        }
         HILOGI("device callback wheelCapabilityInfo_ ok");
     };
 
@@ -1496,6 +1550,13 @@ void MotionManager::GetWheelMovementCapabilityInfo()
 
 void MotionManager::FormatLimit(RotateDegreeLimit &params)
 {
+    // Guard against non-finite device values: NaN/inf would never converge in the loops
+    // below and this function runs while deviceStatusMutex_ is held.
+    if (!std::isfinite(params.posMax.yaw) || !std::isfinite(params.negMax.yaw)) {
+        HILOGE("FormatLimit skipped: non-finite limit, posMax.yaw: %{public}f, negMax.yaw: %{public}f",
+            params.posMax.yaw, params.negMax.yaw);
+        return;
+    }
     bool flag = params.posMax.yaw > NO_LIMIT_MAX;
     while (flag) {
         params.posMax.yaw -= DEGREE_CIRCLED_MAX;
@@ -1769,16 +1830,31 @@ int32_t MotionManager::Rotate(std::shared_ptr<RotateParam> rotateParam,
         seqCallbacks_.insert(std::make_pair(taskId, callbackInfo));
     }
     std::shared_ptr<CommandBase> rotationCmd = ExecuteRotateCommand(param, taskId);
-    CHECK_POINTER_RETURN_VALUE(rotationCmd, INVALID_PARAMETERS_ERR, "RotationCmd is empty.");
-    sendAdapter_->SendCommand(rotationCmd);
-    auto timeoutFunc = [this, taskId]() {
+    if (rotationCmd == nullptr) {
+        HILOGE("RotationCmd is empty, remove pending callback, taskId: %{public}d", taskId);
         std::unique_lock<std::mutex> lock(seqCallbackMutex_);
-        auto it = seqCallbacks_.find(taskId);
-        if (it != seqCallbacks_.end()) {
+        seqCallbacks_.erase(taskId);
+        return INVALID_PARAMETERS_ERR;
+    }
+    sendAdapter_->SendCommand(rotationCmd);
+    PostRotateTimeoutTask(taskId, rotateParam->duration);
+    return ERR_OK;
+}
+
+void MotionManager::PostRotateTimeoutTask(uint8_t taskId, int32_t durationMs)
+{
+    auto timeoutFunc = [weakThis = std::weak_ptr<MotionManager>(shared_from_this()), taskId]() {
+        auto sharedThis = weakThis.lock();
+        if (!sharedThis) {
+            return;
+        }
+        std::unique_lock<std::mutex> lock(sharedThis->seqCallbackMutex_);
+        auto it = sharedThis->seqCallbacks_.find(taskId);
+        if (it != sharedThis->seqCallbacks_.end()) {
             auto cbInfo = it->second;
             HILOGI("notify rotate timeout. tokenid: %{public}s; napicmdid: %{public}s",
                 GetAnonymUint32(cbInfo.tokenId).c_str(), cbInfo.napiCmdId.c_str());
-            seqCallbacks_.erase(it);
+            sharedThis->seqCallbacks_.erase(it);
             lock.unlock();
             MechBodyControllerService::GetInstance().NotifyOperationResult(
                 cbInfo.tokenId, cbInfo.napiCmdId, ExecResult::TIMEOUT);
@@ -1786,11 +1862,10 @@ int32_t MotionManager::Rotate(std::shared_ptr<RotateParam> rotateParam,
     };
 
     std::string taskName = EVENT_THREAD_NAME + std::to_string(taskId);
-    int64_t timeoutDelayMs = static_cast<int64_t>(rotateParam->duration) + RESPONSE_TIMEOUT;
+    int64_t timeoutDelayMs = static_cast<int64_t>(durationMs) + RESPONSE_TIMEOUT;
     if (eventHandler_ != nullptr && timeoutDelayMs > 0) {
         eventHandler_->PostTask(timeoutFunc, taskName, timeoutDelayMs);
     }
-    return ERR_OK;
 }
 
 std::shared_ptr<CommandBase> MotionManager::ExecuteRotateCommand(const RotateParam &param, uint8_t taskId)
@@ -1858,7 +1933,11 @@ void MotionManager::HandelRotateParam(std::shared_ptr<RotateParam> &rotateParam,
         currentPosition = deviceStatus_->eulerAngles;
         limit = deviceStatus_->rotationLimitWithOffset;
     }
-    RotationAxesStatus status = status_;
+    RotationAxesStatus status;
+    {
+        std::lock_guard<std::mutex> statusLock(statusMutex_);
+        status = status_;
+    }
     HILOGI("Limit is: %{public}s; YAW_OFFSET: %{public}f",
         limit.ToString().c_str(), YAW_OFFSET);
     HILOGI("current position: %{public}s", currentPosition.ToString().c_str());
@@ -1869,17 +1948,22 @@ void MotionManager::HandelRotateParam(std::shared_ptr<RotateParam> &rotateParam,
     float pitchResult = currentPosition.pitch + rotateParam->degree.pitch;
     HILOGI("yawResult = %{public}f; rollResult = %{public}f; pitchResult = %{public}f;",
         yawResult, rollResult, pitchResult);
-    CheckYawDegree(rotateParam, limit, yawResult);
+    {
+        // Check*Degree read/write status_: serialize with statusMutex_ (dedicated lock to
+        // avoid deviceStatusMutex_ re-entry and lock-order coupling).
+        std::lock_guard<std::mutex> statusLock(statusMutex_);
+        CheckYawDegree(rotateParam, limit, yawResult);
 
-    CheckRollDegree(rotateParam, limit, rollResult);
+        CheckRollDegree(rotateParam, limit, rollResult);
 
-    CheckPitchDegree(rotateParam, limit, pitchResult);
+        CheckPitchDegree(rotateParam, limit, pitchResult);
 
-    HILOGI("rotateParam after: %{public}s", rotateParam->ToString().c_str());
-    if (status.yawLimited != status_.yawLimited || status.rollLimited != status_.rollLimited ||
-        status.pitchLimited != status_.pitchLimited) {
-        HILOGI("limit state changed.");
-        willLimitChange = true;
+        HILOGI("rotateParam after: %{public}s", rotateParam->ToString().c_str());
+        if (status.yawLimited != status_.yawLimited || status.rollLimited != status_.rollLimited ||
+            status.pitchLimited != status_.pitchLimited) {
+            HILOGI("limit state changed.");
+            willLimitChange = true;
+        }
     }
 }
 
@@ -1976,9 +2060,15 @@ void MotionManager::CheckPitchDegree(std::shared_ptr<RotateParam> &rotateParam, 
 
 int32_t MotionManager::CheckWheelSpeedLimit(const std::vector<RotateParam> &rotateParams)
 {
-    float maxSpeed = wheelCapabilityInfo_.maxForwardSpeed;
-    float minSpeed = 0 - wheelCapabilityInfo_.maxForwardSpeed;
-    float maxRotationSpeed = wheelCapabilityInfo_.maxRotationSpeed;
+    float maxSpeed;
+    float minSpeed;
+    float maxRotationSpeed;
+    {
+        std::lock_guard<std::mutex> lock(wheelCapabilityInfoMutex_);
+        maxSpeed = wheelCapabilityInfo_.maxForwardSpeed;
+        minSpeed = 0 - wheelCapabilityInfo_.maxForwardSpeed;
+        maxRotationSpeed = wheelCapabilityInfo_.maxRotationSpeed;
+    }
     for (const auto &param : rotateParams) {
         if (param.forwardSpeed > maxSpeed) {
             HILOGW("ForwardSpeed: %{public}d, maximum forwardSpeed:%{public}d",
@@ -2000,6 +2090,25 @@ int32_t MotionManager::CheckWheelSpeedLimit(const std::vector<RotateParam> &rota
     return ERR_OK;
 }
 
+bool MotionManager::GetSpeedByGear(SpeedGear gear, int16_t &speed)
+{
+    auto speedIt = DISTANCE_SPEED_MAP.find(gear);
+    if (speedIt == DISTANCE_SPEED_MAP.end()) {
+        HILOGE("Invalid speedGear: %{public}d", static_cast<int32_t>(gear));
+        return false;
+    }
+    speed = speedIt->second;
+    return true;
+}
+
+void MotionManager::AppendTurnOnlyParam(std::vector<RotateParam> &result, float angle)
+{
+    uint64_t moveTimeMs = static_cast<uint64_t>(std::abs(angle) * 1000 / ANGLE_SPEED_DEFAULT);
+    uint16_t moveTime = SafeMsToUint16(moveTimeMs);
+    int16_t turnSpeed = GetFinalSpeed(std::signbit(angle), ANGLE_SPEED_DEFAULT);
+    result.emplace_back(moveTime, 0, turnSpeed);
+}
+
 std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const std::shared_ptr<MoveParams> &moveParams)
 {
     std::vector<RotateParam> result;
@@ -2013,14 +2122,14 @@ std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const st
     if (moveParams->mode == MarchingMode::TURN_THEN_MOVE) {
         // 转弯阶段
         if (hasAngle) {
-            uint64_t angleTimeMs = static_cast<uint64_t>(std::abs(moveParams->angle) * 1000 / ANGLE_SPEED_DEFAULT);
-            uint16_t angleTime = SafeMsToUint16(angleTimeMs);
-            int16_t turnSpeed = GetFinalSpeed(std::signbit(moveParams->angle), ANGLE_SPEED_DEFAULT);
-            result.emplace_back(angleTime, 0, turnSpeed);
+            AppendTurnOnlyParam(result, moveParams->angle);
         }
         // 移动阶段
         if (hasDistance) {
-            int16_t speed = DISTANCE_SPEED_MAP[moveParams->speedGear];
+            int16_t speed = 0;
+            if (!GetSpeedByGear(moveParams->speedGear, speed)) {
+                return result;
+            }
             uint64_t distanceTimeMs = DistanceToMs(moveParams->distance, speed);
             uint16_t distanceTime = SafeMsToUint16(distanceTimeMs);
             int16_t forwardSpeed = GetFinalSpeed(std::signbit(moveParams->distance), speed);
@@ -2028,7 +2137,10 @@ std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const st
         }
     } else if (hasDistance != 0) {
         // 同时移动和转弯
-        int16_t speed = DISTANCE_SPEED_MAP[moveParams->speedGear];
+        int16_t speed = 0;
+        if (!GetSpeedByGear(moveParams->speedGear, speed)) {
+            return result;
+        }
         uint64_t moveTimeMs = DistanceToMs(moveParams->distance, speed);
         uint16_t moveTime = SafeMsToUint16(moveTimeMs);
         int16_t forwardSpeed = GetFinalSpeed(std::signbit(moveParams->distance), speed);
@@ -2045,10 +2157,7 @@ std::vector<RotateParam> MotionManager::ConvertMoveParamsToRotateParams(const st
         result.emplace_back(moveTime, forwardSpeed, turningSpeed);
     } else {
         // 仅转弯
-        uint64_t moveTimeMs = static_cast<uint64_t>(std::abs(moveParams->angle) * 1000 / ANGLE_SPEED_DEFAULT);
-        uint16_t moveTime = SafeMsToUint16(moveTimeMs);
-        int16_t turnSpeed = GetFinalSpeed(std::signbit(moveParams->angle), ANGLE_SPEED_DEFAULT);
-        result.emplace_back(moveTime, 0, turnSpeed);
+        AppendTurnOnlyParam(result, moveParams->angle);
     }
     return result;
 }
@@ -2222,9 +2331,14 @@ int32_t MotionManager::MoveBySpeed(
     if (ret != ERR_OK) {
         return ret;
     }
-    if (wheelCapabilityInfo_.maxWheelCtrlTime != 0 && duration > wheelCapabilityInfo_.maxWheelCtrlTime) {
+    uint16_t maxWheelCtrlTime;
+    {
+        std::lock_guard<std::mutex> lock(wheelCapabilityInfoMutex_);
+        maxWheelCtrlTime = wheelCapabilityInfo_.maxWheelCtrlTime;
+    }
+    if (maxWheelCtrlTime != 0 && duration > maxWheelCtrlTime) {
         HILOGW("Duration: %{public}u, maximum wheelCtrlTime: %{public}u",
-            duration, wheelCapabilityInfo_.maxWheelCtrlTime);
+            duration, maxWheelCtrlTime);
         return WHEEL_SPEED_EXCEED_LIMIT;
     }
     return SendRotateCommand(tokenId, napiCmdId, rotateParams);
@@ -2244,9 +2358,14 @@ int32_t MotionManager::TurnBySpeed(uint32_t tokenId, std::string &napiCmdId, flo
     if (ret != ERR_OK) {
         return ret;
     }
-    if (wheelCapabilityInfo_.maxWheelCtrlTime != 0 && duration > wheelCapabilityInfo_.maxWheelCtrlTime) {
+    uint16_t maxWheelCtrlTime;
+    {
+        std::lock_guard<std::mutex> lock(wheelCapabilityInfoMutex_);
+        maxWheelCtrlTime = wheelCapabilityInfo_.maxWheelCtrlTime;
+    }
+    if (maxWheelCtrlTime != 0 && duration > maxWheelCtrlTime) {
         HILOGW("Duration: %{public}u, maximum wheelCtrlTime: %{public}u",
-            duration, wheelCapabilityInfo_.maxWheelCtrlTime);
+            duration, maxWheelCtrlTime);
         return WHEEL_SPEED_EXCEED_LIMIT;
     }
     return SendRotateCommand(tokenId, napiCmdId, rotateParams);
@@ -2722,7 +2841,7 @@ int32_t MotionManager::RotateBySpeedV1(std::shared_ptr<RotateBySpeedParam> rotat
     };
     rotationBySpeedCmd->SetResponseCallback(rotateBySpeedCallback);
     sendAdapter_->SendCommand(rotationBySpeedCmd);
-    auto func = [this, &callbackInfo]() {
+    auto func = [this, callbackInfo]() {
         HILOGI("RotateBySpeed completed. tokenid: %{public}s; napicmdid: %{public}s",
                GetAnonymUint32(callbackInfo.tokenId).c_str(), callbackInfo.napiCmdId.c_str());
         MechBodyControllerService::GetInstance().NotifyOperationResult(callbackInfo.tokenId,
@@ -2826,36 +2945,66 @@ void MotionManager::HandelRotateSpeedParam(std::shared_ptr<RotateBySpeedParam> &
         currentPosition = deviceStatus_->eulerAngles;
         limit = deviceStatus_->rotationLimitWithOffset;
     }
-    RotationAxesStatus status = status_;
+    RotationAxesStatus status;
+    {
+        std::lock_guard<std::mutex> statusLock(statusMutex_);
+        status = status_;
+    }
     HILOGI("Limit is: %{public}s; YAW_OFFSET: %{public}f",
         limit.ToString().c_str(), YAW_OFFSET);
     HILOGI("current position: %{public}s", currentPosition.ToString().c_str());
     HILOGI("rotateBySpeedParam before: %{public}s", rotateBySpeedParam->ToString().c_str());
     HILOGI("status before: %{public}s", status.ToString().c_str());
 
-    float duration = rotateBySpeedParam->duration;
-    float yawResult =
-        currentPosition.yaw + rotateBySpeedParam->speed.yawSpeed * duration / MILLISECONDS_TO_SECONDS;
-    float rollResult =
-        currentPosition.roll - rotateBySpeedParam->speed.rollSpeed * duration / MILLISECONDS_TO_SECONDS;
-    float pitchResult =
-        currentPosition.pitch + rotateBySpeedParam->speed.pitchSpeed * duration / MILLISECONDS_TO_SECONDS;
-    HILOGI("yawResult = %{public}f; rollResult = %{public}f; pitchResult = %{public}f;", yawResult, rollResult,
-        pitchResult);
+    float yawResult = 0.0f;
+    float rollResult = 0.0f;
+    float pitchResult = 0.0f;
+    CalcPredictedSpeedResults(currentPosition, rotateBySpeedParam, yawResult, rollResult, pitchResult);
 
-    CheckYawSpeed(rotateBySpeedParam, limit, yawResult);
+    bool limitChanged = false;
+    {
+        // Check*Speed read/write status_: serialize with statusMutex_ (dedicated lock to
+        // avoid deviceStatusMutex_ re-entry and lock-order coupling).
+        std::lock_guard<std::mutex> statusLock(statusMutex_);
+        CheckYawSpeed(rotateBySpeedParam, limit, yawResult);
 
-    CheckRollSpeed(rotateBySpeedParam, limit, rollResult);
+        CheckRollSpeed(rotateBySpeedParam, limit, rollResult);
 
-    CheckPitchSpeed(rotateBySpeedParam, limit, pitchResult);
+        CheckPitchSpeed(rotateBySpeedParam, limit, pitchResult);
+
+        limitChanged = status.yawLimited != status_.yawLimited || status.rollLimited != status_.rollLimited ||
+            status.pitchLimited != status_.pitchLimited;
+    }
 
     HILOGI("status after: %{public}s", status.ToString().c_str());
     HILOGI("rotateBySpeedParam after: %{public}s", rotateBySpeedParam->ToString().c_str());
-    if (status.yawLimited != status_.yawLimited || status.rollLimited != status_.rollLimited ||
-        status.pitchLimited != status_.pitchLimited) {
-        HILOGI("limit state changed.");
-        MechBodyControllerService::GetInstance().OnRotationAxesStatusChange(mechId_, status_);
+    NotifyLimitChangeIfNeeded(limitChanged);
+}
+
+void MotionManager::CalcPredictedSpeedResults(const EulerAngles &currentPosition,
+    const std::shared_ptr<RotateBySpeedParam> &rotateBySpeedParam, float &yawResult, float &rollResult,
+    float &pitchResult)
+{
+    float duration = rotateBySpeedParam->duration;
+    yawResult = currentPosition.yaw + rotateBySpeedParam->speed.yawSpeed * duration / MILLISECONDS_TO_SECONDS;
+    rollResult = currentPosition.roll - rotateBySpeedParam->speed.rollSpeed * duration / MILLISECONDS_TO_SECONDS;
+    pitchResult = currentPosition.pitch + rotateBySpeedParam->speed.pitchSpeed * duration / MILLISECONDS_TO_SECONDS;
+    HILOGI("yawResult = %{public}f; rollResult = %{public}f; pitchResult = %{public}f;", yawResult, rollResult,
+        pitchResult);
+}
+
+void MotionManager::NotifyLimitChangeIfNeeded(bool limitChanged)
+{
+    if (!limitChanged) {
+        return;
     }
+    HILOGI("limit state changed.");
+    RotationAxesStatus currentStatus;
+    {
+        std::lock_guard<std::mutex> statusLock(statusMutex_);
+        currentStatus = status_;
+    }
+    MechBodyControllerService::GetInstance().OnRotationAxesStatusChange(mechId_, currentStatus);
 }
 
 void MotionManager::CheckYawSpeed(const std::shared_ptr<RotateBySpeedParam> &rotateBySpeedParam,
@@ -3074,12 +3223,21 @@ int32_t MotionManager::SetMechCameraTrackingFrame(const std::shared_ptr<Tracking
         HILOGE("deviceStatus_ is nullptr");
         return INVALID_PARAMETERS_ERR;
     }
-    if (!deviceStatus_->isEnabled || deviceStatus_->trackingStatus == MechTrackingStatus::MECH_TK_DISABLE ||
+    // Snapshot under deviceStatusMutex_ and release it before UpdateTrackingTime(),
+    // which takes deviceStatusMutex_ itself (non-recursive: holding it here would deadlock).
+    bool isTrackingEnabled = false;
+    MechTrackingStatus trackingStatus = MechTrackingStatus::MECH_TK_DISABLE;
+    {
+        std::unique_lock<std::mutex> lock(deviceStatusMutex_);
+        isTrackingEnabled = deviceStatus_->isEnabled;
+        trackingStatus = deviceStatus_->trackingStatus;
+    }
+    if (!isTrackingEnabled || trackingStatus == MechTrackingStatus::MECH_TK_DISABLE ||
         !needSendTrackingData_ || isAutoCentering_.load()) {
         HILOGE("device tracking is not enabled, isEnabled: %{public}d, trackingStatus: %{public}d, "
                "needSendTrackingData_: %{public}d, isAutoCentering_: %{public}d",
-            deviceStatus_->isEnabled,
-            static_cast<int32_t>(deviceStatus_->trackingStatus),
+            isTrackingEnabled,
+            static_cast<int32_t>(trackingStatus),
             needSendTrackingData_.load(),
             isAutoCentering_.load());
         return ERR_OK;
@@ -3500,7 +3658,10 @@ int32_t MotionManager::IsSupportAction(uint32_t tokenId, ActionType actionType, 
             isSupport = deviceCapabilityInfo_.centerAble;
         }
     } else if (actionType == ActionType::BASE_TURN_TO_HEAD) {
-        isSupport = wheelCapabilityInfo_.chassisCenteringCap == 1;
+        {
+            std::lock_guard<std::mutex> lock(wheelCapabilityInfoMutex_);
+            isSupport = wheelCapabilityInfo_.chassisCenteringCap == 1;
+        }
     } else {
         isSupport = isSupportMoveCapability(actionType);
     }

@@ -32,6 +32,7 @@
 
 #include "system_ability_definition.h"
 #include "uuid.h"
+#include "bluetooth_errorcode.h"
 #include "mechbody_controller_service.h"
 #include "hisysevent_utils.h"
 
