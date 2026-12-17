@@ -26,6 +26,10 @@ constexpr int32_t MAX_MECH_TYPE = static_cast<int32_t>(MechType::WHEEL_BASE);
 constexpr int32_t MIN_START_RESULT_CODE = 0;
 constexpr int32_t MAX_START_RESULT_CODE = 2;
 constexpr uint32_t FUZZ_VAL_8 = 8;
+constexpr uint8_t FUZZ_FUNC_TRACKING_START = 0;
+constexpr uint8_t FUZZ_FUNC_MECHKIT_START = 1;
+constexpr uint8_t FUZZ_FUNC_MECHKIT_CONTROL_STATISTIC = 2;
+constexpr uint8_t FUZZ_FUNC_COUNT = 3;
 } // namespace
 
 
@@ -104,15 +108,15 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         return 0;
     }
     FuzzedDataProvider fdp(data, size);
-    uint8_t funcIndex = fdp.ConsumeIntegral<uint8_t>() % 3;
+    uint8_t funcIndex = fdp.ConsumeIntegral<uint8_t>() % FUZZ_FUNC_COUNT;
     switch (funcIndex) {
-        case 0:
+        case FUZZ_FUNC_TRACKING_START:
             FuzzDotReportFocustrackingStartEvent(fdp);
             break;
-        case 1:
+        case FUZZ_FUNC_MECHKIT_START:
             FuzzDotReportMechKitStartEvent(fdp);
             break;
-        case 2:
+        case FUZZ_FUNC_MECHKIT_CONTROL_STATISTIC:
             FuzzDoReportMechkitControlStatisticEvent(fdp);
             break;
         default:
