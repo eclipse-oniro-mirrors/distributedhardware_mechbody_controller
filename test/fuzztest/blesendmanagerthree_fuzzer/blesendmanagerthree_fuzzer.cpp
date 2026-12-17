@@ -22,7 +22,6 @@
 #include <string>
 #include <vector>
 
-// NOLINTNEXTLINE
 #define private public
 #include "ble_send_manager.h"
 #undef private
@@ -40,7 +39,7 @@ static constexpr uint32_t FUZZ_VAL_5 = 5;
 
 namespace OHOS {
 using namespace OHOS::MechBodyController;
-
+using namespace OHOS::Bluetooth;
 namespace {
 const std::string TAG = "BleSendManager";
 const std::string TARGET_DEVICE_NAME = "";

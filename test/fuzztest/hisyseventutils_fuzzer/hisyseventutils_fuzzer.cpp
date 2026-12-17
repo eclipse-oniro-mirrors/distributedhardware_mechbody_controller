@@ -19,12 +19,17 @@
 #include <vector>
 
 using namespace OHOS::MechBodyController;
+
 namespace {
 constexpr int32_t MIN_MECH_TYPE = static_cast<int32_t>(MechType::UNKNOWN);
 constexpr int32_t MAX_MECH_TYPE = static_cast<int32_t>(MechType::WHEEL_BASE);
 constexpr int32_t MIN_START_RESULT_CODE = 0;
 constexpr int32_t MAX_START_RESULT_CODE = 2;
 constexpr uint32_t FUZZ_VAL_8 = 8;
+constexpr uint8_t FUZZ_FUNC_TRACKING_START = 0;
+constexpr uint8_t FUZZ_FUNC_MECHKIT_START = 1;
+constexpr uint8_t FUZZ_FUNC_MECHKIT_CONTROL_STATISTIC = 2;
+constexpr uint8_t FUZZ_FUNC_COUNT = 3;
 } // namespace
 
 
@@ -97,15 +102,6 @@ void FuzzDoReportMechkitControlStatisticEvent(FuzzedDataProvider &fdp)
 }
 } // namespace
 
-using FuzzFunc = void (*)(FuzzedDataProvider &);
-
-const FuzzFunc FUZZ_FUNCS[] = {
-    FuzzDotReportFocustrackingStartEvent,
-    FuzzDotReportMechKitStartEvent,
-    FuzzDoReportMechkitControlStatisticEvent,
-};
-constexpr size_t FUZZ_FUNC_COUNT = sizeof(FUZZ_FUNCS) / sizeof(FUZZ_FUNCS[0]);
-
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     if ((data == nullptr) || (size == 0)) {
@@ -113,8 +109,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     FuzzedDataProvider fdp(data, size);
     uint8_t funcIndex = fdp.ConsumeIntegral<uint8_t>() % FUZZ_FUNC_COUNT;
-    if (funcIndex < FUZZ_FUNC_COUNT) {
-        FUZZ_FUNCS[funcIndex](fdp);
+    switch (funcIndex) {
+        case FUZZ_FUNC_TRACKING_START:
+            FuzzDotReportFocustrackingStartEvent(fdp);
+            break;
+        case FUZZ_FUNC_MECHKIT_START:
+            FuzzDotReportMechKitStartEvent(fdp);
+            break;
+        case FUZZ_FUNC_MECHKIT_CONTROL_STATISTIC:
+            FuzzDoReportMechkitControlStatisticEvent(fdp);
+            break;
+        default:
+            break;
     }
     return 0;
 }
