@@ -38,6 +38,7 @@ taihe_generated_file_path_mech_manager =
 ohos_taihe("run_taihe") {
   taihe_generated_file_path = "${taihe_generated_file_path_mech_manager}"
   deps = [ ":mech_manager_taihe" ]
+  use_ats = true
   outputs = [
     "$taihe_generated_file_path/src/ohos.distributedHardware.mechanicManager.ani.cpp",
     "$taihe_generated_file_path/src/ohos.distributedHardware.mechanicManager.abi.c",
@@ -46,7 +47,7 @@ ohos_taihe("run_taihe") {
 
 generate_static_abc("mech_manager_abc") {
   base_url = "${taihe_generated_file_path_mech_manager}"
-  files = [ "${taihe_generated_file_path_mech_manager}/@ohos.distributedHardware.mechanicManager.ets" ]
+  files = [ "${taihe_generated_file_path_mech_manager}/@ohos.distributedHardware.mechanicManager.ats" ]
   is_boot_abc = "True"
   device_dst_file = "/system/framework/mech_manager_abc.abc"
   dependencies = [ ":run_taihe" ]
