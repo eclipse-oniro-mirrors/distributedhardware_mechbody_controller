@@ -215,7 +215,7 @@ bool MechBodyControllerService::SendAttachStateChangeToClient(uint32_t tokenId, 
     }
 
     MessageParcel reply;
-    MessageOption option;
+    MessageOption option(MessageOption::TF_ASYNC);
     int32_t error =
         callback->SendRequest(static_cast<uint32_t>(IMechBodyControllerCode::ATTACH_STATE_CHANGE_CALLBACK),
         data, reply, option);
@@ -227,15 +227,22 @@ bool MechBodyControllerService::SendAttachStateChangeToClient(uint32_t tokenId, 
 int32_t MechBodyControllerService::NotifyAttachStateChangeToClients(const AttachmentState &attachmentState,
                                                                     const MechInfo &mechInfo)
 {
-    std::lock_guard<std::mutex> lock(deviceAttachCallbackMutex);
+    std::vector<std::pair<uint32_t, sptr<IRemoteObject>>> callbacks;
+    {
+        std::lock_guard<std::mutex> lock(deviceAttachCallbackMutex);
+        callbacks.reserve(deviceAttachCallback_.size());
+        for (const auto &item : deviceAttachCallback_) {
+            callbacks.emplace_back(item.first, item.second);
+        }
+    }
     size_t failCount = 0;
-    for (const auto &item : deviceAttachCallback_) {
+    for (const auto &item : callbacks) {
         if (!SendAttachStateChangeToClient(item.first, item.second, attachmentState, mechInfo)) {
             failCount++;
         }
     }
-    HILOGI("end, total=%{public}zu, fail=%{public}zu", deviceAttachCallback_.size(), failCount);
-    return (failCount == deviceAttachCallback_.size()) ? SEND_CALLBACK_INFO_FAILED : ERR_OK;
+    HILOGI("end, total=%{public}zu, fail=%{public}zu", callbacks.size(), failCount);
+    return (failCount == callbacks.size()) ? SEND_CALLBACK_INFO_FAILED : ERR_OK;
 }
 
 int32_t MechBodyControllerService::SetUserOperation(const std::shared_ptr<Operation> &operation,
