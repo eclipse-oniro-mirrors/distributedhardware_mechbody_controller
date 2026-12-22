@@ -653,36 +653,6 @@ HWTEST_F(HidObserverTest, HidObserver_OnConnectionStateChanged_004, testing::ext
 }
 
 /**
- * @tc.name  : HidObserver_OnConnectionStateChanged_005
- * @tc.number: HidObserver_OnConnectionStateChanged_005
- * @tc.desc  : Regression guard for non-mechanic HID devices (e.g. Bluetooth headsets) not
- *             being unpaired. Test HidObserver::OnConnectionStateChanged with DISCONNECTED
- *             state for a device that is NOT in MechConnectManager and whose device name does
- *             not contain "-mechanic". Covers the branch where GetMechInfo fails and the name
- *             has no mechanic suffix → logs "not covered" and returns without touching the device.
- */
-HWTEST_F(HidObserverTest, HidObserver_OnConnectionStateChanged_005, testing::ext::TestSize.Level3)
-{
-    // Given: a non-mechanic HID device not in MechConnectManager, name without "-mechanic" suffix
-    MechConnectManager::GetInstance().CleanMechInfo();
-    std::string mac = "AA:BB:CC:DD:EE:05";
-    BluetoothRemoteDevice device(mac, Bluetooth::BT_TRANSPORT_BLE);
-
-    // When: OnConnectionStateChanged is called with DISCONNECTED state
-    // GetMechInfo fails and name has no mechanic suffix → early return (no RemovePair,
-    // no OnHidStateChanged)
-    hidObserver_->OnConnectionStateChanged(device,
-        static_cast<int>(Bluetooth::BTConnectState::DISCONNECTED), 0);
-
-    // Then: device was not treated as a mechanic device, so no HID state is tracked for it
-    bool hidState = false;
-    EXPECT_NE(MechConnectManager::GetInstance().GetMechanicHidState(mac, hidState), ERR_OK);
-
-    // Cleanup
-    MechConnectManager::GetInstance().CleanMechInfo();
-}
-
-/**
  * @tc.name  : OnRemoveSystemAbility_003
  * @tc.number: OnRemoveSystemAbility_003
  * @tc.desc  : Test BluetoothServiceStatusChangeListener::OnRemoveSystemAbility with

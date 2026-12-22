@@ -1676,24 +1676,16 @@ void HidObserver::OnConnectionStateChanged(const OHOS::Bluetooth::BluetoothRemot
     std::string address = device.GetDeviceAddr();
     HILOGI("MECHBODY_EXEC_DISCONNECT address: %{public}s, state: %{public}d", GetAnonymStr(address).c_str(), state);
     MechInfo mechInfo;
-    bool isMechDevice = (MechConnectManager::GetInstance().GetMechInfo(address, mechInfo) == ERR_OK);
-    if (!isMechDevice) {
-        // Only the mechanic device itself may be unpaired here; do not touch other HID devices (e.g. headsets).
-        if (device.GetDeviceName().find(DEVICE_NAME_SUFFIX) == std::string::npos) {
-            HILOGI("MECHBODY_EXEC_DISCONNECT The equipment is not covered by this service. "
-                "mac: %{public}s; state: %{public}d", GetAnonymStr(address).c_str(), state);
-            return;
-        }
-        HILOGI("MECHBODY_EXEC_DISCONNECT mech device not in cache, mac: %{public}s; state: %{public}d",
-            GetAnonymStr(address).c_str(), state);
+    if (MechConnectManager::GetInstance().GetMechInfo(address, mechInfo) != ERR_OK) {
+        HILOGI("MECHBODY_EXEC_DISCONNECT The equipment is not covered by this service. "
+            "mac: %{public}s; state: %{public}d", GetAnonymStr(address).c_str(), state);
+        return;
     }
     if (state == static_cast<int>(Bluetooth::BTConnectState::DISCONNECTED)) {
         int32_t res = Bluetooth::BluetoothHost::GetDefaultHost().RemovePair(device);
         HILOGI("HidObserver MECHBODY_EXEC_DISCONNECT RemovePair res : %{public}d", res);
     }
-    if (isMechDevice) {
-        BleSendManager::GetInstance().OnHidStateChanged(state, cause, mechInfo);
-    }
+    BleSendManager::GetInstance().OnHidStateChanged(state, cause, mechInfo);
 }
 
 void BluetoothServiceStatusChangeListener::OnAddSystemAbility(int32_t systemAbilityId, const std::string &deviceId)
