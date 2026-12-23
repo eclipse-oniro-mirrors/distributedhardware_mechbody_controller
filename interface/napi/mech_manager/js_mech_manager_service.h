@@ -114,6 +114,10 @@ private:
         int32_t mechId, const CallbackFunctionInfo &item);
     static napi_value CreateRotationAxesStatusEvent(napi_env env, int32_t mechId,
         const std::shared_ptr<RotationAxesStatus> &rotationAxesStatus);
+    static napi_value CreateBatteryLevelEvent(napi_env env, int32_t mechId,
+        int32_t batteryLevel, bool isCharging);
+    static napi_value CreateAttachStateEvent(napi_env env, const AttachmentState &attachmentState,
+        const std::shared_ptr<MechInfo> &mechInfo);
 
 public:
     std::mutex attachStateChangeCallbackMutex_;

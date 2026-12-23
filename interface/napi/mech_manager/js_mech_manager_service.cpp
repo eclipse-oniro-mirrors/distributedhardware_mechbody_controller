@@ -66,6 +66,35 @@ bool JsMechManagerService::IsCallbackAlive(std::mutex &mutex,
     return false;
 }
 
+napi_value JsMechManagerService::CreateAttachStateEvent(napi_env env,
+    const AttachmentState &attachmentState, const std::shared_ptr<MechInfo> &mechInfo)
+{
+    napi_value jsEvent;
+    napi_create_object(env, &jsEvent);
+
+    napi_value jsState;
+    napi_create_int32(env, static_cast<int32_t>(attachmentState), &jsState);
+    napi_set_named_property(env, jsEvent, "state", jsState);
+
+    napi_value jsMechInfo;
+    napi_create_object(env, &jsMechInfo);
+
+    napi_value jsMechId;
+    napi_create_int32(env, mechInfo->mechId, &jsMechId);
+    napi_set_named_property(env, jsMechInfo, "mechId", jsMechId);
+
+    napi_value jsMechType;
+    napi_create_int32(env, static_cast<int32_t>(mechInfo->mechType), &jsMechType);
+    napi_set_named_property(env, jsMechInfo, "mechDeviceType", jsMechType);
+
+    napi_value jsMechName;
+    napi_create_string_utf8(env, mechInfo->mechName.c_str(), NAPI_AUTO_LENGTH, &jsMechName);
+    napi_set_named_property(env, jsMechInfo, "mechName", jsMechName);
+
+    napi_set_named_property(env, jsEvent, "mechInfo", jsMechInfo);
+    return jsEvent;
+}
+
 int32_t JsMechManagerService::AttachStateChangeCallback(const AttachmentState &attachmentState,
     const std::shared_ptr<MechInfo> &mechInfo)
 {
@@ -84,25 +113,7 @@ int32_t JsMechManagerService::AttachStateChangeCallback(const AttachmentState &a
                 return;
             }
 
-            napi_value jsEvent;
-            napi_create_object(item.env, &jsEvent);
-
-            napi_value jsState;
-            napi_create_int32(item.env, static_cast<int32_t>(attachmentState), &jsState);
-            napi_set_named_property(item.env, jsEvent, "state", jsState);
-
-            napi_value jsMechInfo;
-            napi_create_object(item.env, &jsMechInfo);
-            napi_value jsMechId;
-            napi_value jsMechType;
-            napi_value jsMechName;
-            napi_create_int32(item.env, mechInfo->mechId, &jsMechId);
-            napi_create_int32(item.env, static_cast<int32_t>(mechInfo->mechType), &jsMechType);
-            napi_create_string_utf8(item.env, mechInfo->mechName.c_str(), NAPI_AUTO_LENGTH, &jsMechName);
-            napi_set_named_property(item.env, jsMechInfo, "mechId", jsMechId);
-            napi_set_named_property(item.env, jsMechInfo, "mechDeviceType", jsMechType);
-            napi_set_named_property(item.env, jsMechInfo, "mechName", jsMechName);
-            napi_set_named_property(item.env, jsEvent, "mechInfo", jsMechInfo);
+            napi_value jsEvent = CreateAttachStateEvent(item.env, attachmentState, mechInfo);
 
             if (!IsCallbackAlive(GetInstance().attachStateChangeCallbackMutex_,
                 GetInstance().attachStateChangeCallback_, item)) {
@@ -463,6 +474,26 @@ int32_t JsMechManagerService::ConnectCallback(const std::string &cmdId, const At
     return ERR_OK;
 }
 
+napi_value JsMechManagerService::CreateBatteryLevelEvent(napi_env env, int32_t mechId,
+    int32_t batteryLevel, bool isCharging)
+{
+    napi_value jsEvent;
+    napi_create_object(env, &jsEvent);
+
+    napi_value jsMechId;
+    napi_create_int32(env, mechId, &jsMechId);
+    napi_set_named_property(env, jsEvent, "mechId", jsMechId);
+
+    napi_value jsBatteryLevel;
+    napi_create_int32(env, batteryLevel, &jsBatteryLevel);
+    napi_set_named_property(env, jsEvent, "batteryLevel", jsBatteryLevel);
+
+    napi_value jsIsCharging;
+    napi_get_boolean(env, isCharging, &jsIsCharging);
+    napi_set_named_property(env, jsEvent, "isCharging", jsIsCharging);
+    return jsEvent;
+}
+
 int32_t JsMechManagerService::BatteryLevelChangeCallbackInvoke(
     const int32_t &mechId, const int32_t &batteryLevel, const bool &isCharging)
 {
@@ -486,20 +517,7 @@ int32_t JsMechManagerService::BatteryLevelChangeCallbackInvoke(
                 return;
             }
 
-            napi_value jsEvent;
-            napi_create_object(item.env, &jsEvent);
-
-            napi_value jsMechId;
-            napi_create_int32(item.env, mechId, &jsMechId);
-            napi_set_named_property(item.env, jsEvent, "mechId", jsMechId);
-
-            napi_value jsBatteryLevel;
-            napi_create_int32(item.env, batteryLevel, &jsBatteryLevel);
-            napi_set_named_property(item.env, jsEvent, "batteryLevel", jsBatteryLevel);
-
-            napi_value jsIsCharging;
-            napi_get_boolean(item.env, isCharging, &jsIsCharging);
-            napi_set_named_property(item.env, jsEvent, "isCharging", jsIsCharging);
+            napi_value jsEvent = CreateBatteryLevelEvent(item.env, mechId, batteryLevel, isCharging);
 
             if (!IsCallbackAlive(GetInstance().batteryLevelCallbackMutex_,
                 GetInstance().batteryLevelCallback_, mechId, item)) {
