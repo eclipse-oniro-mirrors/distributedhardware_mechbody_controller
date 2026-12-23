@@ -1675,15 +1675,15 @@ void HidObserver::OnConnectionStateChanged(const OHOS::Bluetooth::BluetoothRemot
 {
     std::string address = device.GetDeviceAddr();
     HILOGI("MECHBODY_EXEC_DISCONNECT address: %{public}s, state: %{public}d", GetAnonymStr(address).c_str(), state);
-    if (state == static_cast<int>(Bluetooth::BTConnectState::DISCONNECTED)) {
-        int32_t res = Bluetooth::BluetoothHost::GetDefaultHost().RemovePair(device);
-        HILOGI("HidObserver MECHBODY_EXEC_DISCONNECT RemovePair res : %{public}d", res);
-    }
     MechInfo mechInfo;
     if (MechConnectManager::GetInstance().GetMechInfo(address, mechInfo) != ERR_OK) {
         HILOGI("MECHBODY_EXEC_DISCONNECT The equipment is not covered by this service. "
             "mac: %{public}s; state: %{public}d", GetAnonymStr(address).c_str(), state);
         return;
+    }
+    if (state == static_cast<int>(Bluetooth::BTConnectState::DISCONNECTED)) {
+        int32_t res = Bluetooth::BluetoothHost::GetDefaultHost().RemovePair(device);
+        HILOGI("HidObserver MECHBODY_EXEC_DISCONNECT RemovePair res : %{public}d", res);
     }
     BleSendManager::GetInstance().OnHidStateChanged(state, cause, mechInfo);
 }
