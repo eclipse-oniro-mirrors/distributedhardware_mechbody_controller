@@ -770,18 +770,23 @@ int32_t MechBodyControllerService::NotifyOperationResult(const uint32_t &tokenId
     }
     MessageParcel reply;
     MessageOption option;
+    option.SetFlags(MessageOption::TF_ASYNC);
+    sptr<IRemoteObject> callback;
     {
         std::lock_guard<std::mutex> lock(cmdChannelMutex_);
-        sptr<IRemoteObject> callback =  cmdChannels_[tokenId];
-        if (callback == nullptr) {
-            HILOGI("command channel is nullptr for tokenId: %{public}s", GetAnonymUint32(tokenId).c_str());
-            return NAPI_SEND_DATA_FAIL;
+        auto it = cmdChannels_.find(tokenId);
+        if (it != cmdChannels_.end()) {
+            callback = it->second;
         }
-        int32_t error =
-            callback->SendRequest(static_cast<uint32_t>(IMechBodyControllerCode::ROTATE_CALLBACK),
-            data, reply, option);
-        HILOGI("Send callback data %{public}s", error == ERR_NONE ? "success" : "failed");
     }
+    if (callback == nullptr) {
+        HILOGI("command channel is nullptr for tokenId: %{public}s", GetAnonymUint32(tokenId).c_str());
+        return NAPI_SEND_DATA_FAIL;
+    }
+    int32_t error =
+        callback->SendRequest(static_cast<uint32_t>(IMechBodyControllerCode::ROTATE_CALLBACK),
+        data, reply, option);
+    HILOGI("Send callback data %{public}s", error == ERR_NONE ? "success" : "failed");
 
     return ERR_OK;
 }
@@ -809,18 +814,23 @@ int32_t MechBodyControllerService::NotifyConnectResult(const uint32_t &tokenId, 
     }
     MessageParcel reply;
     MessageOption option;
+    option.SetFlags(MessageOption::TF_ASYNC);
+    sptr<IRemoteObject> callback;
     {
         std::lock_guard<std::mutex> lock(cmdChannelMutex_);
-        sptr<IRemoteObject> callback = cmdChannels_[tokenId];
-        if (callback == nullptr) {
-            HILOGI("command channel is nullptr for tokenId: %{public}s", GetAnonymUint32(tokenId).c_str());
-            return NAPI_SEND_DATA_FAIL;
+        auto it = cmdChannels_.find(tokenId);
+        if (it != cmdChannels_.end()) {
+            callback = it->second;
         }
-        int32_t error =
-            callback->SendRequest(static_cast<uint32_t>(IMechBodyControllerCode::CONNECT_DEVICE),
-            data, reply, option);
-        HILOGI("Send connect callback data %{public}s", error == ERR_NONE ? "success" : "failed");
     }
+    if (callback == nullptr) {
+        HILOGI("command channel is nullptr for tokenId: %{public}s", GetAnonymUint32(tokenId).c_str());
+        return NAPI_SEND_DATA_FAIL;
+    }
+    int32_t error =
+        callback->SendRequest(static_cast<uint32_t>(IMechBodyControllerCode::CONNECT_DEVICE),
+        data, reply, option);
+    HILOGI("Send connect callback data %{public}s", error == ERR_NONE ? "success" : "failed");
     return ERR_OK;
 }
 
@@ -1239,20 +1249,23 @@ int32_t MechBodyControllerService::SearchTargetEnd(const uint32_t &tokenId,
     }
     MessageParcel reply;
     MessageOption option;
+    option.SetFlags(MessageOption::TF_ASYNC);
+    std::map<uint32_t, sptr<IRemoteObject>> snapshot;
     {
         std::lock_guard<std::mutex> lock(cmdChannelMutex_);
-        for (const auto &item: cmdChannels_) {
-            uint32_t tokenId = item.first;
-            HILOGI("start send callback data to tokenId: %{public}s; ", GetAnonymUint32(tokenId).c_str());
-            sptr <IRemoteObject> callback = item.second;
-            if (callback == nullptr) {
-                HILOGI("command channel is nullptr for tokenId: %{public}s", GetAnonymUint32(tokenId).c_str());
-                continue;
-            }
-            int32_t error = callback->SendRequest(
-                static_cast<uint32_t>(IMechBodyControllerCode::SEARCH_TARGET_CALLBACK), data, reply, option);
-            HILOGI("Send callback data %{public}s", error == ERR_NONE ? "success" : "failed");
+        snapshot = cmdChannels_;
+    }
+    for (const auto &item : snapshot) {
+        uint32_t tokenId = item.first;
+        HILOGI("start send callback data to tokenId: %{public}s; ", GetAnonymUint32(tokenId).c_str());
+        sptr<IRemoteObject> callback = item.second;
+        if (callback == nullptr) {
+            HILOGI("command channel is nullptr for tokenId: %{public}s", GetAnonymUint32(tokenId).c_str());
+            continue;
         }
+        int32_t error = callback->SendRequest(
+            static_cast<uint32_t>(IMechBodyControllerCode::SEARCH_TARGET_CALLBACK), data, reply, option);
+        HILOGI("Send callback data %{public}s", error == ERR_NONE ? "success" : "failed");
     }
     return ERR_OK;
 }
