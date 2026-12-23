@@ -108,6 +108,10 @@ public:
 
 private:
     static void InvokeCallbackTask(const CallbackFunctionInfo &item, int32_t mechId, MechEventType mechEventType);
+    static bool IsCallbackAlive(std::mutex &mutex, std::set<CallbackFunctionInfo> &callbacks,
+        const CallbackFunctionInfo &item);
+    static bool IsCallbackAlive(std::mutex &mutex, std::map<int32_t, std::set<CallbackFunctionInfo>> &callbacks,
+        int32_t mechId, const CallbackFunctionInfo &item);
     static napi_value CreateRotationAxesStatusEvent(napi_env env, int32_t mechId,
         const std::shared_ptr<RotationAxesStatus> &rotationAxesStatus);
 

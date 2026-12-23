@@ -1243,6 +1243,13 @@ int32_t McCameraTrackingController::SearchTarget(std::string &napiCmdId, uint32_
             tokenId, napiCmdId, currentTrackingTargetNum);
         return ERR_OK;
     }
+    // 搜索已在进行中，新请求不会生效（任务名互删导致其无法接管），立即结算本次请求避免其 Promise 悬挂
+    if (currentCameraInfo_->searchingTarget.load(std::memory_order_relaxed)) {
+        HILOGW("SEARCH_TARGET already in progress, settle the new request immediately, cmdId: %{public}s",
+            napiCmdId.c_str());
+        MechBodyControllerService::GetInstance().SearchTargetEnd(tokenId, napiCmdId, 0);
+        return ERR_OK;
+    }
     currentCameraInfo_->currentTrackingEnable.store(false, std::memory_order_release);
     RotateDegreeLimit limit;
     if (motionManager->GetRotationLimit(limit) != ERR_OK) {

@@ -37,6 +37,35 @@ JsMechManagerService::~JsMechManagerService()
     HILOGI("~JsMechManagerService.");
 }
 
+bool JsMechManagerService::IsCallbackAlive(std::mutex &mutex, std::set<CallbackFunctionInfo> &callbacks,
+    const CallbackFunctionInfo &item)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    for (const auto &entry : callbacks) {
+        if (entry.callbackRef == item.callbackRef) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool JsMechManagerService::IsCallbackAlive(std::mutex &mutex,
+    std::map<int32_t, std::set<CallbackFunctionInfo>> &callbacks, int32_t mechId,
+    const CallbackFunctionInfo &item)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = callbacks.find(mechId);
+    if (it == callbacks.end()) {
+        return false;
+    }
+    for (const auto &entry : it->second) {
+        if (entry.callbackRef == item.callbackRef) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int32_t JsMechManagerService::AttachStateChangeCallback(const AttachmentState &attachmentState,
     const std::shared_ptr<MechInfo> &mechInfo)
 {
@@ -74,6 +103,13 @@ int32_t JsMechManagerService::AttachStateChangeCallback(const AttachmentState &a
             napi_set_named_property(item.env, jsMechInfo, "mechDeviceType", jsMechType);
             napi_set_named_property(item.env, jsMechInfo, "mechName", jsMechName);
             napi_set_named_property(item.env, jsEvent, "mechInfo", jsMechInfo);
+
+            if (!IsCallbackAlive(GetInstance().attachStateChangeCallbackMutex_,
+                GetInstance().attachStateChangeCallback_, item)) {
+                HILOGI("attachStateChange callback unregistered, skip");
+                napi_close_handle_scope(item.env, scope);
+                return;
+            }
 
             napi_value callback = nullptr;
             napi_status getRefStatus = napi_get_reference_value(item.env, item.callbackRef, &callback);
@@ -121,6 +157,13 @@ int32_t JsMechManagerService::TrackingEventCallback(const int32_t &mechId,
             napi_value jsTrackingEvent;
             napi_create_int32(item.env, static_cast<int32_t>(trackingEvent), &jsTrackingEvent);
             napi_set_named_property(item.env, jsEvent, "event", jsTrackingEvent);
+
+            if (!IsCallbackAlive(GetInstance().trackingEventCallbackMutex_,
+                GetInstance().trackingEventCallback, item)) {
+                HILOGI("trackingEvent callback unregistered, skip");
+                napi_close_handle_scope(item.env, scope);
+                return;
+            }
 
             napi_value callback = nullptr;
             napi_status getRefStatus = napi_get_reference_value(item.env, item.callbackRef, &callback);
@@ -196,6 +239,14 @@ int32_t JsMechManagerService::RotationAxesStatusChangeCallback(const int32_t &me
                 return;
             }
             napi_value jsEvent = CreateRotationAxesStatusEvent(item.env, mechId, rotationAxesStatus);
+
+            if (!IsCallbackAlive(GetInstance().rotateAxisStatusChangeCallbackMutex_,
+                GetInstance().rotateAxisStatusChangeCallback, item)) {
+                HILOGI("rotationAxesStatusChange callback unregistered, skip");
+                napi_close_handle_scope(item.env, scope);
+                return;
+            }
+
             napi_value callback = nullptr;
             napi_status getRefStatus = napi_get_reference_value(item.env, item.callbackRef, &callback);
             if (getRefStatus != napi_ok || callback == nullptr) {
@@ -373,6 +424,7 @@ int32_t JsMechManagerService::ConnectCallback(const std::string &cmdId, const At
         return ERR_OK;
     }
     std::shared_ptr<RotatePrimiseFulfillmentParam> param = it->second;
+    connectCallback_.erase(it);
     auto task = [cmdId, param, state, mechInfo]() {
         napi_handle_scope scope;
         napi_status res = napi_open_handle_scope(param->env, &scope);
@@ -405,7 +457,6 @@ int32_t JsMechManagerService::ConnectCallback(const std::string &cmdId, const At
         if (status != napi_ok) {
             HILOGI("Promise Fulfillment failed for cmdId: %{public}s", cmdId.c_str());
         }
-        JsMechManagerService::GetInstance().connectCallback_.erase(cmdId);
         napi_close_handle_scope(param->env, scope);
     };
     napi_send_event(param->env, task, napi_eprio_high, "MechbodyTask");
@@ -449,6 +500,13 @@ int32_t JsMechManagerService::BatteryLevelChangeCallbackInvoke(
             napi_value jsIsCharging;
             napi_get_boolean(item.env, isCharging, &jsIsCharging);
             napi_set_named_property(item.env, jsEvent, "isCharging", jsIsCharging);
+
+            if (!IsCallbackAlive(GetInstance().batteryLevelCallbackMutex_,
+                GetInstance().batteryLevelCallback_, mechId, item)) {
+                HILOGI("batteryLevel callback unregistered, skip");
+                napi_close_handle_scope(item.env, scope);
+                return;
+            }
 
             napi_value callback = nullptr;
             napi_status getRefStatus = napi_get_reference_value(item.env, item.callbackRef, &callback);
