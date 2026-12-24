@@ -1175,8 +1175,12 @@ int32_t MechBodyControllerService::OnRotationAxesStatusChange(const int32_t &mec
 {
     HILOGI("start notify Rotation Axes Status Change, mechId: %{public}d; axesStatus: %{public}s", mechId,
            axesStatus.ToString().c_str());
-    std::lock_guard<std::mutex> lock(AxesStatusChangeCallbackMutex_);
-    for (const auto &item: rotationAxesStatusChangeCallback_) {
+    std::map<uint32_t, sptr<IRemoteObject>> callbacksCopy;
+    {
+        std::lock_guard<std::mutex> lock(AxesStatusChangeCallbackMutex_);
+        callbacksCopy = rotationAxesStatusChangeCallback_;
+    }
+    for (const auto &item: callbacksCopy) {
         int32_t tokenId = item.first;
         HILOGI("notify Rotation Axes Status to tokenId: %{public}s;", GetAnonymUint32(tokenId).c_str());
         sptr <IRemoteObject> callback = item.second;
@@ -1479,6 +1483,7 @@ int32_t MechBodyControllerService::SubscribeCallback(sptr <IRemoteObject> &callb
     sptr <MechControllerIpcDeathListener> diedListener = new MechControllerIpcDeathListener();
     diedListener->tokenId_ = tokenId;
     diedListener->objectType_ = RemoteObjectType::SUBSCRIBE_CALLBACK;
+    diedListener->mechEventType_ = mechEventType;
     CHECK_POINTER_RETURN_VALUE(callback, INVALID_PARAMETERS_ERR, "callback");
     callback->AddDeathRecipient(diedListener);
     {
@@ -1541,8 +1546,19 @@ int32_t MechBodyControllerService::ConnectDevice(std::string &cmdId,
         connectRequests_[addrInfo->address] = std::make_pair(tokenId, cmdId);
     }
 
-    BleSendManager::GetInstance().MechbodyConnect(addrInfo->address, params->deviceName,
+    int32_t connectResult = BleSendManager::GetInstance().MechbodyConnect(addrInfo->address, params->deviceName,
         params->identifier);
+    if (connectResult != ERR_OK) {
+        HILOGE("MechbodyConnect failed, rollback connect request, address: %{public}s, result: %{public}d",
+            GetAnonymStr(addrInfo->address).c_str(), connectResult);
+        std::lock_guard<std::mutex> lock(connectRequestMutex_);
+        // 条目可能已被同地址的并发请求覆写，仅当记录仍属于本请求时才回滚，避免误删后到请求方
+        auto reqIt = connectRequests_.find(addrInfo->address);
+        if (reqIt != connectRequests_.end() && reqIt->second == std::make_pair(tokenId, cmdId)) {
+            connectRequests_.erase(reqIt);
+        }
+        return connectResult;
+    }
 
     HILOGI("end");
     return ERR_OK;

@@ -51,6 +51,13 @@ void MechControllerIpcDeathListener::OnRemoteDied(const wptr <IRemoteObject> &ob
         return;
     }
 
+    if (RemoteObjectType::SUBSCRIBE_CALLBACK == objectType_) {
+        std::lock_guard<std::mutex> lock(MechBodyControllerService::GetInstance().subscribeChannelMutex_);
+        MechBodyControllerService::GetInstance().subscribeChannels_.erase(
+            std::make_pair(static_cast<uint32_t>(tokenId_), mechEventType_));
+        return;
+    }
+
     if (RemoteObjectType::BATTERY_LEVEL_CALLBACK == objectType_) {
         auto &service = MechBodyControllerService::GetInstance();
         std::lock_guard<std::mutex> lock(service.batteryLevelCallbackMutex_);

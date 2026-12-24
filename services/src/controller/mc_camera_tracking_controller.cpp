@@ -1206,6 +1206,21 @@ int32_t McCameraTrackingController::GetTrackingLayout(CameraTrackingLayout &came
     return ERR_OK;
 }
 
+std::shared_ptr<MotionManager> McCameraTrackingController::GetFirstMotionManager()
+{
+    std::shared_ptr<MotionManager> motionManager;
+    {
+        std::lock_guard<std::mutex> lock(MechBodyControllerService::GetInstance().motionManagersMutex);
+        std::map<int32_t, std::shared_ptr<MotionManager>> motionManagers =
+                MechBodyControllerService::GetInstance().motionManagers_;
+        for (const auto &item: motionManagers) {
+            motionManager = item.second;
+            break;
+        }
+    }
+    return motionManager;
+}
+
 int32_t McCameraTrackingController::SearchTarget(std::string &napiCmdId, uint32_t &tokenId,
     const std::shared_ptr<TargetInfo> &targetInfo, const std::shared_ptr<SearchParams> &searchParams)
 {
@@ -1215,20 +1230,7 @@ int32_t McCameraTrackingController::SearchTarget(std::string &napiCmdId, uint32_
     }
     HILOGI("SEARCH_TARGET start, cmdId: %{public}s; target info: %{public}s, search param: %{public}s",
            napiCmdId.c_str(), targetInfo->ToString().c_str(), searchParams->ToString().c_str());
-    std::shared_ptr<MotionManager> motionManager;
-    {
-        std::lock_guard<std::mutex> lock(MechBodyControllerService::GetInstance().motionManagersMutex);
-        std::map<int32_t, std::shared_ptr<MotionManager>> motionManagers =
-                MechBodyControllerService::GetInstance().motionManagers_;
-        if (motionManagers.empty()) {
-            HILOGE("motion managers is empty. no useful mechanic.");
-            return NO_DEVICE_CONNECTED;
-        }
-        for (const auto &item: motionManagers) {
-            motionManager = item.second;
-            break;
-        }
-    }
+    std::shared_ptr<MotionManager> motionManager = GetFirstMotionManager();
     if (motionManager == nullptr) {
         HILOGE("SEARCH_TARGET motion managers is empty, can not search target.");
         return NO_DEVICE_CONNECTED;
@@ -1241,6 +1243,13 @@ int32_t McCameraTrackingController::SearchTarget(std::string &napiCmdId, uint32_
     if (currentTrackingTargetNum > 0) {
         MechBodyControllerService::GetInstance().SearchTargetEnd(
             tokenId, napiCmdId, currentTrackingTargetNum);
+        return ERR_OK;
+    }
+    // 搜索已在进行中，新请求不会生效（任务名互删导致其无法接管），立即结算本次请求避免其 Promise 悬挂
+    if (currentCameraInfo_->searchingTarget.load(std::memory_order_relaxed)) {
+        HILOGW("SEARCH_TARGET already in progress, settle the new request immediately, cmdId: %{public}s",
+            napiCmdId.c_str());
+        MechBodyControllerService::GetInstance().SearchTargetEnd(tokenId, napiCmdId, 0);
         return ERR_OK;
     }
     currentCameraInfo_->currentTrackingEnable.store(false, std::memory_order_release);
