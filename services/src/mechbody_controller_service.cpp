@@ -1532,7 +1532,11 @@ int32_t MechBodyControllerService::ConnectDevice(std::string &cmdId,
         HILOGE("MechbodyConnect failed, rollback connect request, address: %{public}s, result: %{public}d",
             GetAnonymStr(addrInfo->address).c_str(), connectResult);
         std::lock_guard<std::mutex> lock(connectRequestMutex_);
-        connectRequests_.erase(addrInfo->address);
+        // 条目可能已被同地址的并发请求覆写，仅当记录仍属于本请求时才回滚，避免误删后到请求方
+        auto reqIt = connectRequests_.find(addrInfo->address);
+        if (reqIt != connectRequests_.end() && reqIt->second == std::make_pair(tokenId, cmdId)) {
+            connectRequests_.erase(reqIt);
+        }
         return connectResult;
     }
 
