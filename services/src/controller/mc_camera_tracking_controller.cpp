@@ -558,13 +558,17 @@ int32_t McCameraTrackingController::OnSessionStatusChange(int32_t sessionid, boo
     if (!status) {
         currentCameraInfo_->trackingTargetNum.store(0, std::memory_order_relaxed);
         isAutoCentering_.store(false);
-        std::lock_guard<std::mutex> lock(MechBodyControllerService::GetInstance().motionManagersMutex);
-        for (const auto &item : MechBodyControllerService::GetInstance().motionManagers_) {
-            std::shared_ptr<MotionManager> motionManager = item.second;
-            if (motionManager != nullptr) {
-                motionManager->SetAutoCentering(false);
+        {
+            std::lock_guard<std::mutex> lock(MechBodyControllerService::GetInstance().motionManagersMutex);
+            for (const auto &item : MechBodyControllerService::GetInstance().motionManagers_) {
+                std::shared_ptr<MotionManager> motionManager = item.second;
+                if (motionManager != nullptr) {
+                    motionManager->SetAutoCentering(false);
+                }
             }
         }
+        // ResetTrackingCore must be called outside motionManagersMutex:
+        // RunTrackingCore holds mechAdapterMutex_ while its push callback waits on motionManagersMutex.
 #ifdef MECHBODY_CONTROLLER_EXTENDED
         MechbodyAdapterUtils::ResetTrackingCore();
 #endif
