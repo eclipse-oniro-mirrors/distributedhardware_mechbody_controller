@@ -47,7 +47,6 @@ private:
 
 private:
     static std::mutex mechAdapterMutex_;
-    static std::mutex mechBackgroundMutex_;
     static void* mechAdapterHandle_;
     static std::mutex mechGimbalMutex_;
     static void* mechBackgroundHandle_;

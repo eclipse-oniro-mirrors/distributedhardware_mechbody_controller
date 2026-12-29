@@ -57,6 +57,9 @@ int32_t MechbodyAdapterUtils::InitTrackingCore()
         mechBackgroundHandle_ = dlopen(gimbalPath, RTLD_LAZY);
         if (mechBackgroundHandle_ == nullptr) {
             HILOGE("Failed to load mechbody gimbal: %{public}s", dlerror());
+            // Roll back the adapter handle to keep state consistent with the LoadFunction failure path.
+            dlclose(mechAdapterHandle_);
+            mechAdapterHandle_ = nullptr;
             return LOAD_MECH_ADAPTER_SO_ERROR;
         }
         dlerror();

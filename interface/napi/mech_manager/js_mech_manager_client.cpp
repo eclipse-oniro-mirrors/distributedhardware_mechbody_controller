@@ -481,7 +481,7 @@ int32_t MechClient::GetMaxRotationSpeed(const int32_t &mechId, RotateSpeedLimit 
     if (result == ERR_OK) {
         std::shared_ptr<RotateSpeedLimit> speedLimit(reply.ReadParcelable<RotateSpeedLimit>());
         if (speedLimit == nullptr) {
-            return NAPI_RECV_DATA_FAIL;
+            return result;
         }
         rotateSpeedLimit = *speedLimit;
 }
@@ -573,7 +573,7 @@ int32_t MechClient::GetRotationAngles(const int32_t &mechId, EulerAngles &eulerA
     if (result == ERR_OK) {
         std::shared_ptr<EulerAngles> currentPositionResult(reply.ReadParcelable<EulerAngles>());
         if (currentPositionResult == nullptr) {
-            return NAPI_RECV_DATA_FAIL;
+            return result;
         }
         eulerAngles = *currentPositionResult;
     }
@@ -606,7 +606,7 @@ int32_t MechClient::GetRotationDegreeLimits(const int32_t &mechId, RotateDegreeL
     if (result == ERR_OK) {
         std::shared_ptr<RotateDegreeLimit> rotationLimitResult(reply.ReadParcelable<RotateDegreeLimit>());
         if (rotationLimitResult == nullptr) {
-            return NAPI_RECV_DATA_FAIL;
+            return result;
         }
         rotationLimit = *rotationLimitResult;
     }
@@ -639,7 +639,7 @@ int32_t MechClient::GetRotationAxesStatus(const int32_t &mechId, RotationAxesSta
     if (result == ERR_OK) {
         std::shared_ptr<RotationAxesStatus> axesStatusResult(reply.ReadParcelable<RotationAxesStatus>());
         if (axesStatusResult == nullptr) {
-            return NAPI_RECV_DATA_FAIL;
+            return result;
         }
         axesStatus = *axesStatusResult;
     }
