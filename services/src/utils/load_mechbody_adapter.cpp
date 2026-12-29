@@ -24,6 +24,7 @@ namespace {
 }
 
 std::mutex MechbodyAdapterUtils::mechAdapterMutex_;
+std::mutex MechbodyAdapterUtils::mechBackgroundMutex_;
 void* MechbodyAdapterUtils::mechAdapterHandle_ = nullptr;
 void* MechbodyAdapterUtils::mechBackgroundHandle_ = nullptr;
 OHOS::MechBodyController::InitTrackingCore MechbodyAdapterUtils::initFunc_ = nullptr;
@@ -50,32 +51,39 @@ int32_t MechbodyAdapterUtils::InitTrackingCore()
         HILOGE("Failed to load mechbody adapter: %{public}s", dlerror());
         return LOAD_MECH_ADAPTER_SO_ERROR;
     }
-    mechBackgroundHandle_ = dlopen(gimbalPath, RTLD_LAZY);
-    if (mechBackgroundHandle_ == nullptr) {
-        HILOGE("Failed to load mechbody gimbal: %{public}s", dlerror());
-        return LOAD_MECH_ADAPTER_SO_ERROR;
-    }
-    dlerror();
-    int32_t ret = LoadFunction();
-    if (ret != ERR_OK) {
-        HILOGE("Init remote mech adapter proxy failed, dlclose handle.");
-        dlclose(mechAdapterHandle_);
-        dlclose(mechBackgroundHandle_);
-        mechAdapterHandle_ = nullptr;
-        mechBackgroundHandle_ = nullptr;
-        initFunc_ = nullptr;
-        runFunc_ = nullptr;
-        resetFunc_ = nullptr;
-        backgroundRegisterFunc_ = nullptr;
-        backgroundUnRegisterFunc_ = nullptr;
-        isSupportBackgroundFunc_ = nullptr;
-        return ret;
+    {
+        // Lock order is fixed: mechAdapterMutex_ -> mechBackgroundMutex_. Do not acquire in reverse.
+        std::lock_guard<std::mutex> backgroundLock(mechBackgroundMutex_);
+        mechBackgroundHandle_ = dlopen(gimbalPath, RTLD_LAZY);
+        if (mechBackgroundHandle_ == nullptr) {
+            HILOGE("Failed to load mechbody gimbal: %{public}s", dlerror());
+            // Roll back the adapter handle to keep state consistent with the LoadFunction failure path.
+            dlclose(mechAdapterHandle_);
+            mechAdapterHandle_ = nullptr;
+            return LOAD_MECH_ADAPTER_SO_ERROR;
+        }
+        dlerror();
+        int32_t ret = LoadFunction();
+        if (ret != ERR_OK) {
+            HILOGE("Init remote mech adapter proxy failed, dlclose handle.");
+            dlclose(mechAdapterHandle_);
+            dlclose(mechBackgroundHandle_);
+            mechAdapterHandle_ = nullptr;
+            mechBackgroundHandle_ = nullptr;
+            initFunc_ = nullptr;
+            runFunc_ = nullptr;
+            resetFunc_ = nullptr;
+            backgroundRegisterFunc_ = nullptr;
+            backgroundUnRegisterFunc_ = nullptr;
+            isSupportBackgroundFunc_ = nullptr;
+            return ret;
+        }
     }
     if (initFunc_ != nullptr) {
         HILOGI("Init exec.");
         initFunc_();
     }
-    return ret;
+    return ERR_OK;
 }
 
 int32_t MechbodyAdapterUtils::LoadFunction()
@@ -149,7 +157,7 @@ int32_t MechbodyAdapterUtils::ResetTrackingCore()
 void MechbodyAdapterUtils::RegisterBackgroundTracking(const GetBackgroundXYFn& GetBackgroundXYFn, int8_t deviceType)
 {
     HILOGI("RegisterBackgroundTracking called");
-    std::lock_guard<std::mutex> lock(mechAdapterMutex_);
+    std::lock_guard<std::mutex> lock(mechBackgroundMutex_);
     if (backgroundRegisterFunc_ == nullptr) {
         HILOGE("backgroundRegisterFunc_ is nullptr");
         return;
@@ -161,7 +169,7 @@ void MechbodyAdapterUtils::RegisterBackgroundTracking(const GetBackgroundXYFn& G
 void MechbodyAdapterUtils::UnRegisterBackgroundTracking()
 {
     HILOGI("UnRegisterBackgroundTracking called");
-    std::lock_guard<std::mutex> lock(mechAdapterMutex_);
+    std::lock_guard<std::mutex> lock(mechBackgroundMutex_);
 
     if (backgroundUnRegisterFunc_ == nullptr) {
         HILOGE("backgroundUnRegisterFunc_ is nullptr");
@@ -174,7 +182,7 @@ void MechbodyAdapterUtils::UnRegisterBackgroundTracking()
 bool MechbodyAdapterUtils::IsSupportBackground()
 {
     HILOGI("IsSupportBackground called");
-    std::lock_guard<std::mutex> lock(mechAdapterMutex_);
+    std::lock_guard<std::mutex> lock(mechBackgroundMutex_);
     if (isSupportBackgroundFunc_ == nullptr) {
         HILOGE("isSupportBackgroundFunc_ is null.");
         return false;
@@ -186,7 +194,9 @@ bool MechbodyAdapterUtils::IsSupportBackground()
 void MechbodyAdapterUtils::Clear()
 {
     HILOGI("clear exec.");
+    // Lock order is fixed: mechAdapterMutex_ -> mechBackgroundMutex_. Do not acquire in reverse.
     std::lock_guard<std::mutex> mechLock(mechAdapterMutex_);
+    std::lock_guard<std::mutex> backgroundLock(mechBackgroundMutex_);
 
     if (mechAdapterHandle_ != nullptr) {
         dlclose(mechAdapterHandle_);
