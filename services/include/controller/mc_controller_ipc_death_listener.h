@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include "ipc_skeleton.h"
+#include "mechbody_controller_enums.h"
 
 namespace OHOS {
 namespace MechBodyController {
@@ -37,6 +38,7 @@ public:
 public:
     uint64_t tokenId_;
     RemoteObjectType objectType_;
+    MechEventType mechEventType_ = static_cast<MechEventType>(-1);
 };
 }
 }

@@ -215,7 +215,7 @@ bool MechBodyControllerService::SendAttachStateChangeToClient(uint32_t tokenId, 
     }
 
     MessageParcel reply;
-    MessageOption option;
+    MessageOption option(MessageOption::TF_ASYNC);
     int32_t error =
         callback->SendRequest(static_cast<uint32_t>(IMechBodyControllerCode::ATTACH_STATE_CHANGE_CALLBACK),
         data, reply, option);
@@ -227,15 +227,22 @@ bool MechBodyControllerService::SendAttachStateChangeToClient(uint32_t tokenId, 
 int32_t MechBodyControllerService::NotifyAttachStateChangeToClients(const AttachmentState &attachmentState,
                                                                     const MechInfo &mechInfo)
 {
-    std::lock_guard<std::mutex> lock(deviceAttachCallbackMutex);
+    std::vector<std::pair<uint32_t, sptr<IRemoteObject>>> callbacks;
+    {
+        std::lock_guard<std::mutex> lock(deviceAttachCallbackMutex);
+        callbacks.reserve(deviceAttachCallback_.size());
+        for (const auto &item : deviceAttachCallback_) {
+            callbacks.emplace_back(item.first, item.second);
+        }
+    }
     size_t failCount = 0;
-    for (const auto &item : deviceAttachCallback_) {
+    for (const auto &item : callbacks) {
         if (!SendAttachStateChangeToClient(item.first, item.second, attachmentState, mechInfo)) {
             failCount++;
         }
     }
-    HILOGI("end, total=%{public}zu, fail=%{public}zu", deviceAttachCallback_.size(), failCount);
-    return (failCount == deviceAttachCallback_.size()) ? SEND_CALLBACK_INFO_FAILED : ERR_OK;
+    HILOGI("end, total=%{public}zu, fail=%{public}zu", callbacks.size(), failCount);
+    return (failCount == callbacks.size()) ? SEND_CALLBACK_INFO_FAILED : ERR_OK;
 }
 
 int32_t MechBodyControllerService::SetUserOperation(const std::shared_ptr<Operation> &operation,
@@ -763,18 +770,23 @@ int32_t MechBodyControllerService::NotifyOperationResult(const uint32_t &tokenId
     }
     MessageParcel reply;
     MessageOption option;
+    option.SetFlags(MessageOption::TF_ASYNC);
+    sptr<IRemoteObject> callback;
     {
         std::lock_guard<std::mutex> lock(cmdChannelMutex_);
-        sptr<IRemoteObject> callback =  cmdChannels_[tokenId];
-        if (callback == nullptr) {
-            HILOGI("command channel is nullptr for tokenId: %{public}s", GetAnonymUint32(tokenId).c_str());
-            return NAPI_SEND_DATA_FAIL;
+        auto it = cmdChannels_.find(tokenId);
+        if (it != cmdChannels_.end()) {
+            callback = it->second;
         }
-        int32_t error =
-            callback->SendRequest(static_cast<uint32_t>(IMechBodyControllerCode::ROTATE_CALLBACK),
-            data, reply, option);
-        HILOGI("Send callback data %{public}s", error == ERR_NONE ? "success" : "failed");
     }
+    if (callback == nullptr) {
+        HILOGI("command channel is nullptr for tokenId: %{public}s", GetAnonymUint32(tokenId).c_str());
+        return NAPI_SEND_DATA_FAIL;
+    }
+    int32_t error =
+        callback->SendRequest(static_cast<uint32_t>(IMechBodyControllerCode::ROTATE_CALLBACK),
+        data, reply, option);
+    HILOGI("Send callback data %{public}s", error == ERR_NONE ? "success" : "failed");
 
     return ERR_OK;
 }
@@ -802,18 +814,23 @@ int32_t MechBodyControllerService::NotifyConnectResult(const uint32_t &tokenId, 
     }
     MessageParcel reply;
     MessageOption option;
+    option.SetFlags(MessageOption::TF_ASYNC);
+    sptr<IRemoteObject> callback;
     {
         std::lock_guard<std::mutex> lock(cmdChannelMutex_);
-        sptr<IRemoteObject> callback = cmdChannels_[tokenId];
-        if (callback == nullptr) {
-            HILOGI("command channel is nullptr for tokenId: %{public}s", GetAnonymUint32(tokenId).c_str());
-            return NAPI_SEND_DATA_FAIL;
+        auto it = cmdChannels_.find(tokenId);
+        if (it != cmdChannels_.end()) {
+            callback = it->second;
         }
-        int32_t error =
-            callback->SendRequest(static_cast<uint32_t>(IMechBodyControllerCode::CONNECT_DEVICE),
-            data, reply, option);
-        HILOGI("Send connect callback data %{public}s", error == ERR_NONE ? "success" : "failed");
     }
+    if (callback == nullptr) {
+        HILOGI("command channel is nullptr for tokenId: %{public}s", GetAnonymUint32(tokenId).c_str());
+        return NAPI_SEND_DATA_FAIL;
+    }
+    int32_t error =
+        callback->SendRequest(static_cast<uint32_t>(IMechBodyControllerCode::CONNECT_DEVICE),
+        data, reply, option);
+    HILOGI("Send connect callback data %{public}s", error == ERR_NONE ? "success" : "failed");
     return ERR_OK;
 }
 
@@ -1158,8 +1175,12 @@ int32_t MechBodyControllerService::OnRotationAxesStatusChange(const int32_t &mec
 {
     HILOGI("start notify Rotation Axes Status Change, mechId: %{public}d; axesStatus: %{public}s", mechId,
            axesStatus.ToString().c_str());
-    std::lock_guard<std::mutex> lock(AxesStatusChangeCallbackMutex_);
-    for (const auto &item: rotationAxesStatusChangeCallback_) {
+    std::map<uint32_t, sptr<IRemoteObject>> callbacksCopy;
+    {
+        std::lock_guard<std::mutex> lock(AxesStatusChangeCallbackMutex_);
+        callbacksCopy = rotationAxesStatusChangeCallback_;
+    }
+    for (const auto &item: callbacksCopy) {
         int32_t tokenId = item.first;
         HILOGI("notify Rotation Axes Status to tokenId: %{public}s;", GetAnonymUint32(tokenId).c_str());
         sptr <IRemoteObject> callback = item.second;
@@ -1232,20 +1253,23 @@ int32_t MechBodyControllerService::SearchTargetEnd(const uint32_t &tokenId,
     }
     MessageParcel reply;
     MessageOption option;
+    option.SetFlags(MessageOption::TF_ASYNC);
+    std::map<uint32_t, sptr<IRemoteObject>> snapshot;
     {
         std::lock_guard<std::mutex> lock(cmdChannelMutex_);
-        for (const auto &item: cmdChannels_) {
-            uint32_t tokenId = item.first;
-            HILOGI("start send callback data to tokenId: %{public}s; ", GetAnonymUint32(tokenId).c_str());
-            sptr <IRemoteObject> callback = item.second;
-            if (callback == nullptr) {
-                HILOGI("command channel is nullptr for tokenId: %{public}s", GetAnonymUint32(tokenId).c_str());
-                continue;
-            }
-            int32_t error = callback->SendRequest(
-                static_cast<uint32_t>(IMechBodyControllerCode::SEARCH_TARGET_CALLBACK), data, reply, option);
-            HILOGI("Send callback data %{public}s", error == ERR_NONE ? "success" : "failed");
+        snapshot = cmdChannels_;
+    }
+    for (const auto &item : snapshot) {
+        uint32_t tokenId = item.first;
+        HILOGI("start send callback data to tokenId: %{public}s; ", GetAnonymUint32(tokenId).c_str());
+        sptr<IRemoteObject> callback = item.second;
+        if (callback == nullptr) {
+            HILOGI("command channel is nullptr for tokenId: %{public}s", GetAnonymUint32(tokenId).c_str());
+            continue;
         }
+        int32_t error = callback->SendRequest(
+            static_cast<uint32_t>(IMechBodyControllerCode::SEARCH_TARGET_CALLBACK), data, reply, option);
+        HILOGI("Send callback data %{public}s", error == ERR_NONE ? "success" : "failed");
     }
     return ERR_OK;
 }
@@ -1459,6 +1483,7 @@ int32_t MechBodyControllerService::SubscribeCallback(sptr <IRemoteObject> &callb
     sptr <MechControllerIpcDeathListener> diedListener = new MechControllerIpcDeathListener();
     diedListener->tokenId_ = tokenId;
     diedListener->objectType_ = RemoteObjectType::SUBSCRIBE_CALLBACK;
+    diedListener->mechEventType_ = mechEventType;
     CHECK_POINTER_RETURN_VALUE(callback, INVALID_PARAMETERS_ERR, "callback");
     callback->AddDeathRecipient(diedListener);
     {
@@ -1521,8 +1546,19 @@ int32_t MechBodyControllerService::ConnectDevice(std::string &cmdId,
         connectRequests_[addrInfo->address] = std::make_pair(tokenId, cmdId);
     }
 
-    BleSendManager::GetInstance().MechbodyConnect(addrInfo->address, params->deviceName,
+    int32_t connectResult = BleSendManager::GetInstance().MechbodyConnect(addrInfo->address, params->deviceName,
         params->identifier);
+    if (connectResult != ERR_OK) {
+        HILOGE("MechbodyConnect failed, rollback connect request, address: %{public}s, result: %{public}d",
+            GetAnonymStr(addrInfo->address).c_str(), connectResult);
+        std::lock_guard<std::mutex> lock(connectRequestMutex_);
+        // 条目可能已被同地址的并发请求覆写，仅当记录仍属于本请求时才回滚，避免误删后到请求方
+        auto reqIt = connectRequests_.find(addrInfo->address);
+        if (reqIt != connectRequests_.end() && reqIt->second == std::make_pair(tokenId, cmdId)) {
+            connectRequests_.erase(reqIt);
+        }
+        return connectResult;
+    }
 
     HILOGI("end");
     return ERR_OK;

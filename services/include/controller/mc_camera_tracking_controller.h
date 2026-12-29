@@ -223,6 +223,7 @@ private:
         int32_t &searchTimes);
     void RunSearchTarget(std::string &napiCmdId, uint32_t &tokenId, const std::shared_ptr<SearchParams> &searchParams,
         const RotateDegreeLimit &limit, const std::shared_ptr<EulerAngles> &currentPosition);
+    std::shared_ptr<MotionManager> GetFirstMotionManager();
     void AdjustROI(ROI &roi, CameraStandard::Rect &rect, CameraType cameraType, MobileRotation sensorRotation);
     void setTrackingLimit(ROI &roi);
     void AddYOffset(ROI &roi, CameraType cameraType, float &offsetX, float &offsetY, bool &isFace, bool &isBody);
